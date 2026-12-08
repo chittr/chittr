@@ -119,7 +119,7 @@ async function setup(workspace: string): Promise<RoomConfig> {
     );
   const providers = await detected();
   if (!providers.length)
-    throw new Error('Install a supported CLI (codex, claude or grok) and sign in first.');
+    throw new Error('Install a supported CLI (codex, claude, grok or agy) and sign in first.');
   process.stdout.write('No Chittr config found.\n');
   const selected = await pickProviders(providers);
   if (!selected) throw new Error('Setup cancelled; no config was written.');
@@ -199,10 +199,14 @@ async function doctor(
     commandAccess: config?.commandAccess,
     agents: results,
   };
+  // Antigravity's startup enforcement probe is a short maintenance prompt.
+  const modelCalls = results.some((r) => r.provider === 'antigravity')
+    ? 'No chat turns were sent. Antigravity startup sends one short safety-check prompt to its model.'
+    : 'No model calls were made.';
   process.stdout.write(
     json
       ? JSON.stringify(report, null, 2) + '\n'
-      : `${workspace}\n${commandAccessSummary(effective)}\n${results.map((r) => `${r.agent}: ${r.handshake}${r.error ? ': ' + r.error : ': CLI handshake and local file-tool sandbox verified'}`).join('\n')}\nNo model calls were made.\n`,
+      : `${workspace}\n${commandAccessSummary(effective)}\n${results.map((r) => `${r.agent}: ${r.handshake}${r.error ? ': ' + r.error : ': CLI handshake and local file-tool sandbox verified'}`).join('\n')}\n${modelCalls}\n`,
   );
   return results.length > 0 && results.every((r) => r.handshake === 'passed');
 }

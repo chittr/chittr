@@ -43,9 +43,9 @@ own visible activity and queue.
 
 > **Early preview.** This is an early hobby-project preview for macOS on Apple Silicon. Other
 > macOS and Node versions, Intel, Linux and WSL2 are untested. Chittr needs Node.js 22.12.0
-> or newer and installed provider CLIs with subscription logins for Codex, Claude Code and
-> Grok Build. API-key authentication is not supported. Gemini/Antigravity is outside this
-> launch's support scope.
+> or newer and installed provider CLIs with subscription logins for Codex, Claude Code,
+> Grok Build or Antigravity (Gemini). API-key authentication is not supported. Antigravity
+> can't receive images yet.
 >
 > Read [privacy and permissions](PRIVACY.md) before sharing files or enabling tools.
 > Permissions apply to the whole room, so inspect a project's `.agents/chittr.yaml` before

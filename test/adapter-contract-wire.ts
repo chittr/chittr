@@ -28,7 +28,6 @@ export class Wire extends EventEmitter {
   reject?: (error: Error) => void;
   /** Where the generated Antigravity hook records invocations, read from hooks.json. */
   private hookObservations?: string;
-  private probeTarget?: string;
   constructor(
     public command: string,
     args: string[] = [],
@@ -66,7 +65,6 @@ export class Wire extends EventEmitter {
         'chittr-policy'
       ].PreToolUse[0].hooks[0].command as string;
       this.hookObservations = /'([^']*chittr-hook-observations\.jsonl)'/.exec(hook)![1]!;
-      this.probeTarget = /'([^']*chittr-policy-probe-[0-9a-f]+\.txt)'$/.exec(hook)?.[1];
       queueMicrotask(() =>
         this.emit('message', {
           event: 'init',
@@ -86,9 +84,9 @@ export class Wire extends EventEmitter {
     if (this.command === 'agy' && value.event === 'user') {
       // The scripted selected profile routes every tool call through the room
       // hook. The startup enforcement probe is answered here: the requested
-      // native write is attempted, denied by the hook and reported as a denied
-      // action, and no file appears. Other maintenance and turn results stay
-      // script-driven.
+      // native list_resources call is attempted, denied by the hook and
+      // reported on its tool step as a pre-tool hook denial, as agy 1.5 does.
+      // Other maintenance and turn results stay script-driven.
       let envelope: any;
       try {
         envelope = JSON.parse(value.message?.content);
@@ -102,29 +100,42 @@ export class Wire extends EventEmitter {
       if (probe)
         appendFileSync(
           this.hookObservations!,
-          // The real hook records whether the destination equals the host
-          // target; this scripted profile writes exactly there. (The hook
-          // module is not imported here: it would re-enter the process mock.)
-          JSON.stringify({ tool: 'write_file', decision: 'deny', probeTarget: true }) + '\n',
+          // The real hook records whether the arguments meet the probe
+          // contract; this scripted profile makes exactly the probe call. (The
+          // hook module is not imported here: it would re-enter the process mock.)
+          JSON.stringify({ tool: 'list_resources', decision: 'deny', probeCall: true }) + '\n',
         );
       appendFileSync(
         this.hookObservations!,
         JSON.stringify({ tool: 'finish', decision: 'allow' }) + '\n',
       );
       if (probe)
-        queueMicrotask(() =>
+        queueMicrotask(() => {
+          this.emit('message', {
+            event: 'step_update',
+            step_update: {
+              conversation_id: this.sessionId,
+              step_index: 2,
+              state: 'ERROR',
+              step_type: 'tool',
+              tool_name: 'list_resources',
+              tool_info: {
+                name: 'list_resources',
+                error: { type: 'TOOL_ERROR', message: 'tool call denied by pre-tool hook: room' },
+              },
+            },
+          });
           this.emit('message', {
             event: 'result',
             result: {
               conversation_id: this.sessionId,
               status: 'SUCCESS',
-              denied_actions: ['write_file'],
               structured_output: {
                 maintenance: { operationId: envelope.operationId, text: 'policy probe' },
               },
             },
-          }),
-        );
+          });
+        });
     }
     if (this.command === 'claude' && value.request?.subtype === 'initialize')
       queueMicrotask(() =>

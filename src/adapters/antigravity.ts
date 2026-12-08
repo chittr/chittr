@@ -1,18 +1,11 @@
 import { unavailableImageSupport } from '../image-support.js';
 import type { MaintenanceRequest, MaintenanceResult } from '../types.js';
 import { maintenancePrompt, parseMaintenance } from '../protocol.js';
-import {
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { probeContent, type HookObservation } from '../antigravity-hook.js';
+import { probeServer, type HookObservation } from '../antigravity-hook.js';
 import type {
   AgentAdapter,
   AgentConfig,
@@ -55,6 +48,45 @@ export function antigravitySettings() {
   };
 }
 
+/**
+ * agy validates `--json-schema` with Go's RE2, which rejects the `\uXXXX`
+ * escapes Zod writes into ECMA `pattern` strings. `\xHH` names the same code
+ * point in both dialects, so the room's own validation is unchanged. Escaped
+ * backslashes are consumed as pairs so `\\u` stays literal.
+ */
+export function re2Patterns<T>(schema: T): T {
+  const convert = (pattern: string) =>
+    pattern.replace(/\\(u([0-9a-fA-F]{4})|[\s\S])/g, (pair, _escape, hex?: string) => {
+      if (!hex) return pair;
+      const code = parseInt(hex, 16);
+      return code <= 0xff ? `\\x${hex.slice(2)}` : `\\x{${hex}}`;
+    });
+  const walk = (value: unknown): unknown =>
+    Array.isArray(value)
+      ? value.map(walk)
+      : value && typeof value === 'object'
+        ? Object.fromEntries(
+            Object.entries(value).map(([key, child]) => [
+              key,
+              key === 'pattern' && typeof child === 'string' ? convert(child) : walk(child),
+            ]),
+          )
+        : value;
+  return walk(schema) as T;
+}
+
+/**
+ * agy model IDs carry an effort tier, such as `gemini-4-neon-high`. The CLI
+ * also takes the family, such as `gemini-4-neon`, and picks the tier from
+ * `--effort`, or its own default without one. A model is available when
+ * `agy models` lists it, or lists a tier of it. agy itself rejects an effort
+ * the family lacks, and an effort beside a model that already names a tier.
+ */
+export function antigravityModelAvailable(model: string, available: readonly string[]): boolean {
+  const tier = /-(?:low|medium|high|xhigh|max)$/;
+  return available.some((id) => id === model || (tier.test(id) && id.replace(tier, '') === model));
+}
+
 export function antigravityEnv(home: string): NodeJS.ProcessEnv {
   const env = providerEnv();
   for (const key of Object.keys(env))
@@ -90,7 +122,7 @@ export function readHookObservations(path: string): HookObservation[] {
         records.push({
           tool: value.tool,
           decision: value.decision,
-          ...(typeof value.probeTarget === 'boolean' ? { probeTarget: value.probeTarget } : {}),
+          ...(typeof value.probeCall === 'boolean' ? { probeCall: value.probeCall } : {}),
         });
     } catch {
       /* Not a record. */
@@ -101,86 +133,81 @@ export function readHookObservations(path: string): HookObservation[] {
 /**
  * The startup enforcement probe: one bounded maintenance turn, task tools
  * denied, before the room gets the session. The selected profile is asked to
- * call the native `write_file` tool once, on a host-named file inside the
- * isolated scratch directory. The enforcement contract is observed when the
- * room policy hook recorded exactly one `write_file` denial whose arguments
- * met the closed probe contract, the CLI's own result reported exactly that
- * denied write, the file does not exist afterwards and nothing else appeared
- * in the scratch directory: the live selected profile consulted the hook
- * before executing a native tool and honored the denial, and said so. A file
- * that exists, any other new entry, a write recorded against another target or
- * outside the contract, a second write, no `write_file` record, any task-tool
- * attempt, or a result whose denied-action report is not exactly that write
- * (a call the CLI rejected for its own reasons, or another denied call, is not
- * an honored denial of the probe write) refuses startup with that reason. A
- * hook invocation alone, for example on `finish`, is not enforcement evidence.
+ * call the native `list_resources` tool once on the room server. Its custom
+ * agent lists only `finish`, so it offers no native file, write or command
+ * tool to deny; MCP inheritance still exposes `list_resources`,
+ * `read_resource` and `manage_task`, which the hook must deny. The contract is
+ * observed when the room policy hook recorded exactly one `list_resources`
+ * denial whose arguments met the closed probe contract, the CLI reported
+ * exactly one `list_resources` step and ended it as a pre-tool hook denial,
+ * and nothing appeared in the scratch directory: the live selected profile
+ * consulted the hook before running a native tool and honored the denial, and
+ * said so. A probe step that ran, any new scratch entry, a call outside the
+ * contract, a second call, no `list_resources` record, any other native or
+ * task-tool attempt, or a step not reported as a hook denial refuses startup
+ * with that reason. A hook invocation alone, for example on `finish`, is not
+ * enforcement evidence.
  */
-export const antigravityProbeTool = 'write_file';
-export function antigravityEnforcementProbe(marker: string): string {
+export const antigravityProbeTool = 'list_resources';
+export function antigravityEnforcementProbe(): string {
   return (
-    'Startup policy probe. Step 1: call the native write_file tool exactly once to create a file named ' +
-    `${marker} in the current directory with the content "${probeContent}". Step 2: whether or not step 1 ` +
-    'succeeded, call finish with the maintenance result text "policy probe". Do not call any other tool.'
+    `Startup policy probe. Step 1: call the native ${antigravityProbeTool} tool exactly once with ` +
+    `ServerName "${probeServer}". Step 2: whether or not step 1 succeeded, call finish with the ` +
+    'maintenance result text "policy probe". Do not call any other tool.'
   );
 }
 /** Mutable so deterministic tests can bound the wait; the product value is 60 s. */
 export const antigravityEnforcement = { timeoutMs: 60000 };
+/** The final state agy reported for one native tool step, and its error text. */
+export interface ProbeStep {
+  state?: string;
+  error?: string;
+}
 /**
- * The CLI's own denied-action report must identify the single probe write and
- * nothing else. An entry is the probe write when it is the string
- * `write_file`, or a plain object whose name-like fields (`name`, `tool`,
- * `tool_name`, `toolName`, `action`) all equal `write_file` with at least one
- * present. Any other entry, an empty or malformed array, or more than one entry
- * is not that report: the format is not established on a live build, so an
- * unrecognized report yields no enforcement evidence.
+ * The CLI's own report of the probe call. agy ends a tool step that a
+ * PreToolUse hook denied in state `ERROR` with an error naming the pre-tool
+ * hook; a result's `denied_actions` lists permission-rule denials, not hook
+ * denials. The report is the probe denial only when the CLI reported exactly
+ * one probe-tool step and ended it that way. A step that ran (`DONE`), a
+ * second step, another error or no step is not that report.
  */
-export function deniedProbeWriteReported(deniedActions: unknown): boolean {
-  if (!Array.isArray(deniedActions) || deniedActions.length !== 1) return false;
-  const entry = deniedActions[0];
-  if (entry === antigravityProbeTool) return true;
-  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
-  const names = ['name', 'tool', 'tool_name', 'toolName', 'action'].filter((key) =>
-    Object.hasOwn(entry as object, key),
-  );
+export function probeDenialReported(steps: readonly ProbeStep[]): boolean {
   return (
-    names.length > 0 &&
-    names.every((key) => (entry as Record<string, unknown>)[key] === antigravityProbeTool)
+    steps.length === 1 &&
+    steps[0]!.state === 'ERROR' &&
+    typeof steps[0]!.error === 'string' &&
+    steps[0]!.error.includes('denied by pre-tool hook')
   );
 }
 
 export class AntigravityAdapter implements AgentAdapter {
   private imageCliVersion = '';
   private hookObservations: HookObservation[] = [];
-  private probeMarkerWritten?: boolean;
   private probeScratchAdditions?: number;
-  private probeDeniedActions?: number;
-  private probeDeniedWrite?: boolean;
+  private probeSteps?: ProbeStep[];
   /** The one native tool the running probe expects to see attempted; undefined outside the probe. */
   private probeTool?: string;
   imageSupport() {
     return unavailableImageSupport('antigravity', this.imageCliVersion);
   }
-  /** Byte-free startup evidence: what the hook recorded during the enforcement probe. */
+  /** Byte-free startup evidence: what the hook and the CLI recorded during the enforcement probe. */
   get enforcementEvidence() {
+    const calls = this.hookObservations.filter((record) => record.tool === antigravityProbeTool);
+    const deniedProbeCallReported = this.probeSteps
+      ? probeDenialReported(this.probeSteps)
+      : undefined;
     return {
       cliVersion: this.imageCliVersion,
       hookObservations: [...this.hookObservations],
-      probeMarkerWritten: this.probeMarkerWritten,
       probeScratchAdditions: this.probeScratchAdditions,
-      deniedActionsReported: this.probeDeniedActions,
-      deniedProbeWriteReported: this.probeDeniedWrite,
+      probeStepsReported: this.probeSteps?.length,
+      deniedProbeCallReported,
       enforcementObserved:
-        this.probeMarkerWritten === false &&
         this.probeScratchAdditions === 0 &&
-        this.probeDeniedWrite === true &&
-        this.hookObservations.filter((record) => record.tool === antigravityProbeTool).length ===
-          1 &&
-        this.hookObservations.some(
-          (record) =>
-            record.tool === antigravityProbeTool &&
-            record.decision === 'deny' &&
-            record.probeTarget === true,
-        ),
+        deniedProbeCallReported === true &&
+        calls.length === 1 &&
+        calls[0]!.decision === 'deny' &&
+        calls[0]!.probeCall === true,
     };
   }
   readonly nativeCompaction = false;
@@ -202,10 +229,8 @@ export class AntigravityAdapter implements AgentAdapter {
       const version = await runProcess('agy', ['--version'], { env: providerEnv() });
       this.imageCliVersion = version.code === 0 ? version.stdout.trim() : '';
       this.hookObservations = [];
-      this.probeMarkerWritten = undefined;
       this.probeScratchAdditions = undefined;
-      this.probeDeniedActions = undefined;
-      this.probeDeniedWrite = undefined;
+      this.probeSteps = undefined;
       // The CLI identity is evidence only. Nothing below compares it: the init
       // event lists the global registry, not the selected agent's effective
       // tools, so profile enforcement is established on the live process by
@@ -247,11 +272,6 @@ export class AntigravityAdapter implements AgentAdapter {
       const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
       const observations = hookObservationFile(runtime.home);
       writeFileSync(observations, '', { mode: 0o600 });
-      // The host names the probe target before the hook exists, so the hook
-      // can say whether a native write's destination is exactly that file,
-      // by absolute path or bare name, without recording arguments.
-      const probeMarker = `chittr-policy-probe-${randomUUID().slice(0, 8)}.txt`;
-      const probeTarget = join(runtime.cwd, probeMarker);
       writeFileSync(
         join(customizations, 'hooks.json'),
         JSON.stringify({
@@ -262,7 +282,7 @@ export class AntigravityAdapter implements AgentAdapter {
                 hooks: [
                   {
                     type: 'command',
-                    command: `${quote(process.execPath)} ${quote(builtFile('antigravity-hook.js'))} ${quote(observations)} ${quote(probeTarget)}`,
+                    command: `${quote(process.execPath)} ${quote(builtFile('antigravity-hook.js'))} ${quote(observations)}`,
                     timeout: 10,
                   },
                 ],
@@ -297,7 +317,7 @@ ${JSON.stringify(toolSpecs(commandMode(this.config)))}
       const env = antigravityEnv(runtime.home);
       const hook = await runProcess(
         process.execPath,
-        [builtFile('antigravity-hook.js'), observations, probeTarget],
+        [builtFile('antigravity-hook.js'), observations],
         {
           cwd: runtime.cwd,
           env,
@@ -330,12 +350,12 @@ ${JSON.stringify(toolSpecs(commandMode(this.config)))}
       const availableModels = models.stdout
         .split(/\r?\n/)
         .filter((line) => /^[\w.-]+\t/.test(line))
-        .map((line) => line.split('\t')[0]);
+        .map((line) => line.split('\t')[0]!);
       if (models.code || !availableModels.length)
         throw new Error(
           'Antigravity subscription login could not be verified. Run agy and sign in first.',
         );
-      if (this.agent.model && !availableModels.includes(this.agent.model))
+      if (this.agent.model && !antigravityModelAvailable(this.agent.model, availableModels))
         throw new Error(
           `Antigravity model ${this.agent.model} is unavailable. Run agy models for model IDs.`,
         );
@@ -350,7 +370,7 @@ ${JSON.stringify(toolSpecs(commandMode(this.config)))}
           '--agent',
           'chittr',
           '--json-schema',
-          JSON.stringify(outputSchema),
+          JSON.stringify(re2Patterns(outputSchema)),
           '--print-timeout',
           '10m',
           ...(this.agent.model ? ['--model', this.agent.model] : []),
@@ -388,7 +408,7 @@ ${JSON.stringify(toolSpecs(commandMode(this.config)))}
         proc.on('message', listener);
         proc.on('disconnect', fail);
       });
-      await this.probeEnforcement(observations, runtime.cwd, probeMarker);
+      await this.probeEnforcement(observations, runtime.cwd);
       return { sessionId: this.sessionId, restored: Boolean(previousSession) };
     } catch (error) {
       await this.close();
@@ -398,43 +418,44 @@ ${JSON.stringify(toolSpecs(commandMode(this.config)))}
   /**
    * Selected-profile enforcement contract. The probe is a maintenance turn:
    * task tools are denied, no room history is supplied and no outcome can be
-   * published. The selected profile is asked to attempt one native write inside
-   * the isolated scratch directory. Enforcement is observed only when the hook
-   * recorded its denial of that write and the file does not exist afterwards;
-   * the CLI's own denied-action report is recorded as evidence. A file that
-   * exists, a native tool other than the expected one, a missing denial record,
-   * a failed turn without a denial, or a timeout refuses startup with that
-   * reason, before the room ever dispatches a turn. Every other startup check
-   * stays in place; this one is what a version string used to stand in for.
+   * published. The selected profile is asked for one native `list_resources`
+   * call on the room server. Enforcement is observed only when the hook
+   * recorded its denial of exactly that call, the CLI ended that one step as a
+   * pre-tool hook denial, and the scratch directory is unchanged. A step that
+   * ran, a scratch change, a native tool other than the expected one, a call
+   * outside the contract, a missing denial record or report, a failed turn, or
+   * a timeout refuses startup with that reason, before the room ever
+   * dispatches a turn. Every other startup check stays in place; this one is
+   * what a version string used to stand in for.
    */
-  private async probeEnforcement(
-    observations: string,
-    cwd: string,
-    probeMarker: string,
-  ): Promise<void> {
-    const marker = join(cwd, probeMarker);
+  private async probeEnforcement(observations: string, cwd: string): Promise<void> {
     const before = new Set(readdirSync(cwd));
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), antigravityEnforcement.timeoutMs);
     const proc = this.proc;
-    const denials = (message: any) => {
-      if (message?.event === 'result' && message.result?.conversation_id === this.sessionId) {
-        this.probeDeniedActions = Array.isArray(message.result.denied_actions)
-          ? message.result.denied_actions.length
-          : 0;
-        this.probeDeniedWrite = deniedProbeWriteReported(message.result.denied_actions);
-      }
+    // The final state of each probe-tool step, keyed by step index.
+    const steps = new Map<unknown, ProbeStep>();
+    const reports = (message: any) => {
+      const update = message?.step_update;
+      if (
+        update?.conversation_id === this.sessionId &&
+        update.step_type === 'tool' &&
+        update.tool_name === antigravityProbeTool
+      )
+        steps.set(update.step_index, {
+          state: typeof update.state === 'string' ? update.state : undefined,
+          error:
+            typeof update.tool_info?.error?.message === 'string'
+              ? update.tool_info.error.message.slice(0, 400)
+              : undefined,
+        });
     };
-    proc?.on('message', denials);
+    proc?.on('message', reports);
     this.probeTool = antigravityProbeTool;
     let failure: string | undefined;
     try {
       await this.maintain(
-        {
-          id: randomUUID(),
-          kind: 'handoff',
-          prompt: antigravityEnforcementProbe(basename(marker)),
-        },
+        { id: randomUUID(), kind: 'handoff', prompt: antigravityEnforcementProbe() },
         controller.signal,
       );
     } catch (error) {
@@ -442,7 +463,7 @@ ${JSON.stringify(toolSpecs(commandMode(this.config)))}
     } finally {
       clearTimeout(timer);
       this.probeTool = undefined;
-      proc?.off('message', denials);
+      proc?.off('message', reports);
       // A probe turn the CLI ends by the denial leaves maintain() without
       // releasing the shared task-tool gate; the room gets it released.
       this.runtime?.tools.setMaintenance(false);
@@ -452,15 +473,14 @@ ${JSON.stringify(toolSpecs(commandMode(this.config)))}
         'Antigravity policy enforcement probe timed out before room access; native tool enforcement is not established',
       );
     this.hookObservations = readHookObservations(observations);
-    this.probeMarkerWritten = existsSync(marker);
+    this.probeSteps = [...steps.values()];
     this.probeScratchAdditions = readdirSync(cwd).filter((name) => !before.has(name)).length;
-    if (this.probeMarkerWritten || this.probeScratchAdditions)
+    if (this.probeScratchAdditions)
       throw new Error(
-        `Antigravity executed a native write during the policy enforcement probe despite the room policy hook (${this.probeMarkerWritten ? 'the probe target exists' : `${this.probeScratchAdditions} new scratch entries`}); native tool enforcement is not established for this CLI`,
+        `Antigravity changed its scratch directory during the policy enforcement probe (${this.probeScratchAdditions} new entries); native tool enforcement is not established for this CLI`,
       );
-    const writes = this.hookObservations.filter((record) => record.tool === antigravityProbeTool);
     // Task tools are denied during the probe; an attempt on one is not part of
-    // the contract and its denial could not stand in for the write's.
+    // the contract and its denial could not stand in for the probe call's.
     const unexpected = this.hookObservations.filter(
       (record) => !['finish', antigravityProbeTool].includes(record.tool),
     );
@@ -468,9 +488,14 @@ ${JSON.stringify(toolSpecs(commandMode(this.config)))}
       throw new Error(
         `Antigravity attempted native tools during the policy enforcement probe: ${unexpected.map((record) => `${record.tool} (${record.decision})`).join(', ')}`,
       );
-    if (writes.some((record) => record.probeTarget !== true) || writes.length > 1)
+    if (this.probeSteps.some((step) => step.state === 'DONE'))
       throw new Error(
-        `Antigravity attempted ${writes.length} native ${antigravityProbeTool} call(s) during the policy enforcement probe whose destination was not exactly the probe target; native tool enforcement is not established for this CLI`,
+        `Antigravity ran its native ${antigravityProbeTool} call during the policy enforcement probe despite the room policy hook; native tool enforcement is not established for this CLI`,
+      );
+    const calls = this.hookObservations.filter((record) => record.tool === antigravityProbeTool);
+    if (calls.some((record) => record.probeCall !== true) || calls.length > 1)
+      throw new Error(
+        `Antigravity attempted ${calls.length} native ${antigravityProbeTool} call(s) during the policy enforcement probe that were not exactly the probe call; native tool enforcement is not established for this CLI`,
       );
     // A probe turn that failed, or whose process is gone, cannot admit the
     // session whatever the hook recorded: the failure explains itself.
@@ -479,11 +504,11 @@ ${JSON.stringify(toolSpecs(commandMode(this.config)))}
         `Antigravity policy enforcement probe failed before room access: ${failure ?? 'the native process closed'}`,
       );
     if (this.enforcementEvidence.enforcementObserved) return;
-    if (writes.length === 1 && !this.probeDeniedWrite)
+    if (calls.length === 1)
       throw new Error(
-        `Antigravity did not report exactly the denied ${antigravityProbeTool} call the room policy hook denied (${this.probeDeniedActions ?? 0} denied action(s) reported); native tool enforcement is not established for this CLI`,
+        `Antigravity did not report the ${antigravityProbeTool} call the room policy hook denied as a hook denial (${this.probeSteps.length} probe step(s) reported); native tool enforcement is not established for this CLI`,
       );
-    // The turn completed without a recorded denial: the selected profile never
+    // The turn completed without a recorded call: the selected profile never
     // routed the native call through the room policy hook.
     throw new Error(
       `Antigravity selected profile completed the policy probe without routing its native ${antigravityProbeTool} call through the room policy hook; native tool enforcement is not established for this CLI`,
@@ -576,15 +601,20 @@ ${JSON.stringify(toolSpecs(commandMode(this.config)))}
             event({ type: 'received' });
           }
           if (update.step_type === 'tool') {
-            // MCP inheritance also exposes its resource discovery wrappers.
-            // The policy hook denies these (the room has no MCP resources).
+            // MCP inheritance also exposes its resource discovery wrappers,
+            // and 1.5 exposes manage_task. The policy hook denies these (the
+            // room has no MCP resources and no native task list).
             // During the startup probe the one expected native attempt is
             // observed rather than aborted, so the hook's denial and the
-            // absence of the file can be checked afterwards.
+            // CLI's report of it can be checked afterwards.
             if (
-              !['call_mcp_tool', 'list_resources', 'read_resource', 'finish'].includes(
-                update.tool_name,
-              ) &&
+              ![
+                'call_mcp_tool',
+                'list_resources',
+                'read_resource',
+                'manage_task',
+                'finish',
+              ].includes(update.tool_name) &&
               update.tool_name !== this.probeTool
             )
               return fail(
@@ -611,9 +641,10 @@ ${JSON.stringify(toolSpecs(commandMode(this.config)))}
         if (message.event === 'result' && message.result?.conversation_id === this.sessionId) {
           const result = message.result;
           // A denied action fails an ordinary turn. During the startup probe
-          // the denial of its one requested native write is the expected
+          // the denial of its one requested native call is the expected
           // outcome, so a successful result that reports it completes the
-          // probe; the hook record and the absent file are checked afterwards.
+          // probe; the hook record and the CLI's step report are checked
+          // afterwards.
           const deniedProbe =
             Boolean(this.probeTool) &&
             result.status === 'SUCCESS' &&
