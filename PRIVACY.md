@@ -3,8 +3,8 @@
 Chittr runs on your Mac and uses the provider CLIs you installed and signed into.
 It has no hosted account, analytics endpoint or telemetry service of its own.
 Provider CLIs and services have their own terms, diagnostics and retention settings.
-The preview uses subscription logins for Codex, Claude Code and Grok Build.
-API-key authentication is not supported. Gemini/Antigravity is outside launch support.
+The preview uses subscription logins for Codex, Claude Code and Grok Build, and
+your Google account sign-in for Antigravity. API-key authentication is not supported.
 
 ## What leaves your Mac
 
@@ -24,8 +24,9 @@ Only use material you intend to share with the selected providers.
 Chittr does not control whether a provider retains content, uses it for training,
 or permits deletion. Check the settings and terms for your own account with
 [OpenAI](https://openai.com/policies/privacy-policy/),
-[Anthropic](https://www.anthropic.com/legal/privacy) and
-[xAI](https://x.ai/legal/privacy-policy).
+[Anthropic](https://www.anthropic.com/legal/privacy),
+[xAI](https://x.ai/legal/privacy-policy) and
+[Google](https://policies.google.com/privacy).
 
 ## What stays on your Mac
 
@@ -42,8 +43,8 @@ or permits deletion. Check the settings and terms for your own account with
   A light or dark theme choice is kept in a `chittr-theme` cookie for
   `127.0.0.1`; it holds only that choice.
 - Codex and Claude can retain their own native session records outside Chittr's
-  storage. Grok uses a temporary native profile that Chittr removes on normal
-  close. A crash can leave temporary files behind. Provider credentials remain
+  storage. Grok and Antigravity use a temporary native profile that Chittr
+  removes on normal close. A crash can leave temporary files behind. Provider credentials remain
   managed by the provider CLIs.
 
 Chittr does not encrypt its conversation files or backups. Its private file
