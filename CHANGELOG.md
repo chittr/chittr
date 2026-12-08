@@ -2,6 +2,12 @@
 
 Notable changes to `@chittr/cli`. Versions follow [Semantic Versioning](https://semver.org); before 1.0, a minor version can change behavior.
 
+## [0.4.2] - 2026-12-08
+
+### Fixed
+
+- Antigravity turns now follow `conversation.turn_timeout_minutes`. Chittr started `agy` with its own 10-minute limit, so a longer Gemini turn stopped at 10 minutes whatever the setting said. It then failed with a validation error naming `outcomes` and `maintenance`, because `agy` reports a timed-out turn as successful and returns the previous turn's output. Chittr now gives `agy` no limit of its own, and a turn `agy` stops at a time limit fails with a retry notice. ([#30])
+
 ## [0.4.1] - 2026-12-08
 
 ### Added
@@ -57,6 +63,7 @@ Notable changes to `@chittr/cli`. Versions follow [Semantic Versioning](https://
 
 First public preview.
 
+[0.4.2]: https://github.com/chittr/chittr/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/chittr/chittr/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/chittr/chittr/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/chittr/chittr/compare/v0.2.0...v0.3.0
@@ -73,3 +80,4 @@ First public preview.
 [#25]: https://github.com/chittr/chittr/pull/25
 [#26]: https://github.com/chittr/chittr/pull/26
 [#29]: https://github.com/chittr/chittr/pull/29
+[#30]: https://github.com/chittr/chittr/pull/30
