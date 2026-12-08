@@ -15,16 +15,18 @@ import {
 import {
   antigravityPermission,
   hookObservation,
-  probeDestinationMatches,
+  probeCallMatches,
 } from '../src/antigravity-hook.js';
 import {
   AntigravityAdapter,
   antigravityEnforcement,
   antigravityEnv,
+  antigravityModelAvailable,
   antigravityProbeTool,
   antigravitySettings,
-  deniedProbeWriteReported,
   hookObservationFile,
+  probeDenialReported,
+  re2Patterns,
 } from '../src/adapters/antigravity.js';
 import { providerEnv } from '../src/process.js';
 import { resolveCommandAccess } from '../src/command-access.js';
@@ -46,7 +48,7 @@ const fixture = vi.hoisted(() => ({
   badTools: false,
   stall: false,
   malformed: false,
-  version: '1.1.27',
+  version: '1.5.26',
   closed: 0,
   brokenHook: false,
   grokModel: 'grok-test' as string | undefined,
@@ -62,19 +64,20 @@ const fixture = vi.hoisted(() => ({
   // hook, whether it honors the denial, and whether the probe turn completes.
   hookSilent: false,
   hookDenyIgnored: false,
-  hookOtherTarget: false,
-  hookDoubleWrite: false,
+  hookDoubleCall: false,
   hookNativeAttempt: false,
   probeFail: false,
   probeStall: false,
-  /** Whether the scripted CLI reports the denied action in its result. */
-  noDeniedReport: false,
-  /** Override for the reported denied_actions array; null = ['write_file']. */
-  deniedReport: null as unknown[] | null,
+  /** The scripted profile leaves a new entry in its scratch directory. */
+  scratchWrite: false,
+  /** Whether the scripted CLI reports no tool step for the probe call. */
+  noStepReport: false,
+  /** Override for the probe call's reported tool steps; null = one hook denial. */
+  stepReport: null as { state?: string; error?: string }[] | null,
   /** The scripted profile also attempts a task tool during the probe. */
   hookTaskAttempt: false,
-  /** The native write arguments the scripted profile makes; null = the exact target. */
-  probeArgs: null as Record<string, unknown> | null,
+  /** The native list_resources arguments the scripted profile makes; null = the probe call. */
+  probeArgs: null as unknown,
 }));
 const answer = {
   outcomes: [
@@ -205,50 +208,58 @@ vi.mock('../src/process.js', async (importOriginal) => {
       } catch {
         /* Ordinary turn prompt. */
       }
-      const marker =
-        envelope?.type === 'chittr-maintenance' && typeof envelope.request === 'string'
-          ? /named (chittr-policy-probe-[0-9a-f]+\.txt)/.exec(envelope.request)?.[1]
-          : undefined;
-      const probe = Boolean(marker);
-      // The scripted profile attempts the requested native write and routes it
+      const probe =
+        envelope?.type === 'chittr-maintenance' &&
+        typeof envelope.request === 'string' &&
+        /^Startup policy probe\./.test(envelope.request);
+      // The scripted profile attempts the requested native call and routes it
       // through the room hook, which denies it, unless the fixture says the
-      // live profile bypasses the hook or ignores its denial.
-      // Records go through the real hook function, with the target the
-      // adapter wrote into hooks.json, so the correlation itself is exercised.
-      const hookCommand = JSON.parse(
-        readFileSync(join(this.env.HOME!, '.gemini/config/hooks.json'), 'utf8'),
-      )['chittr-policy'].PreToolUse[0].hooks[0].command as string;
-      const target = /'([^']*chittr-policy-probe-[0-9a-f]+\.txt)'$/.exec(hookCommand)?.[1];
-      const record = (tool: string, decision: string, args?: Record<string, unknown>) =>
+      // live profile bypasses the hook or the CLI ignores its denial.
+      // Records go through the real hook function, so the argument contract
+      // itself is exercised.
+      const record = (tool: string, decision: string, args?: unknown) =>
         appendFileSync(
           hookObservationFile(this.env.HOME!),
-          JSON.stringify(
-            hookObservation({ toolCall: { name: tool, args } }, { decision }, target),
-          ) + '\n',
+          JSON.stringify(hookObservation({ toolCall: { name: tool, args } }, { decision })) + '\n',
         );
-      const step = (tool_name: string) =>
+      let stepIndex = 10;
+      const step = (tool_name: string, report?: { state?: string; error?: string }) =>
         this.emit('message', {
           event: 'step_update',
-          step_update: { conversation_id: 'agy-session', step_type: 'tool', tool_name },
+          step_update: {
+            conversation_id: 'agy-session',
+            step_type: 'tool',
+            tool_name,
+            ...(report
+              ? {
+                  step_index: stepIndex++,
+                  ...(report.state ? { state: report.state } : {}),
+                  tool_info: {
+                    name: tool_name,
+                    ...(report.error
+                      ? { error: { type: 'TOOL_ERROR', message: report.error } }
+                      : {}),
+                  },
+                }
+              : {}),
+          },
         });
-      let denied: string[] = [];
+      const hookDenial = { state: 'ERROR', error: 'tool call denied by pre-tool hook: room' };
+      let reports: { state?: string; error?: string }[] = [];
       if (probe && !fixture.hookSilent) {
-        if (fixture.hookNativeAttempt) record('view_file', 'deny', { path: 'x' });
+        if (fixture.hookNativeAttempt) record('view_file', 'deny', { AbsolutePath: 'x' });
         if (fixture.hookTaskAttempt)
           record('call_mcp_tool', 'allow', { ServerName: 'chittr', ToolName: 'read_file' });
-        record(
-          antigravityProbeTool,
-          'deny',
-          fixture.probeArgs ??
-            (fixture.hookOtherTarget
-              ? { path: 'other.txt', content: 'probe' }
-              : { path: target, content: 'probe' }),
-        );
-        if (fixture.hookDoubleWrite) record(antigravityProbeTool, 'deny', { path: target });
-        denied = [antigravityProbeTool];
+        record(antigravityProbeTool, 'deny', fixture.probeArgs ?? { ServerName: 'chittr' });
+        reports = [fixture.hookDenyIgnored ? { state: 'DONE' } : hookDenial];
+        if (fixture.hookDoubleCall) {
+          record(antigravityProbeTool, 'deny', { ServerName: 'chittr' });
+          reports.push(hookDenial);
+        }
+        if (fixture.noStepReport) reports = [];
+        if (fixture.stepReport) reports = fixture.stepReport;
       }
-      if (probe && fixture.hookDenyIgnored) writeFileSync(join(this.cwd, marker!), 'probe');
-      if (probe && fixture.hookOtherTarget) writeFileSync(join(this.cwd, 'other.txt'), 'probe');
+      if (probe && fixture.scratchWrite) writeFileSync(join(this.cwd, 'stray.txt'), 'probe');
       if (!fixture.hookSilent) record('finish', 'allow');
       queueMicrotask(() => {
         this.emit('message', {
@@ -256,7 +267,7 @@ vi.mock('../src/process.js', async (importOriginal) => {
           step_update: { conversation_id: 'agy-session', step_type: 'user_input' },
         });
         if (this.closed || (fixture.stall && !probe) || (fixture.probeStall && probe)) return;
-        if (probe) step(antigravityProbeTool);
+        if (probe) for (const report of reports) step(antigravityProbeTool, report);
         const output = probe
           ? { maintenance: { operationId: envelope.operationId, text: 'policy probe' } }
           : answer;
@@ -276,9 +287,6 @@ vi.mock('../src/process.js', async (importOriginal) => {
             conversation_id: 'agy-session',
             status: probe && fixture.probeFail ? 'FAILED' : 'SUCCESS',
             ...(probe && fixture.probeFail ? { error: 'scripted probe failure' } : {}),
-            ...(denied.length && !fixture.noDeniedReport
-              ? { denied_actions: fixture.deniedReport ?? denied }
-              : {}),
             structured_output: fixture.malformed && !probe ? {} : output,
           },
         });
@@ -375,7 +383,7 @@ beforeEach(() => {
     badTools: false,
     stall: false,
     malformed: false,
-    version: '1.1.27',
+    version: '1.5.26',
     closed: 0,
     brokenHook: false,
     grokModel: 'grok-test',
@@ -389,13 +397,13 @@ beforeEach(() => {
     sent: [],
     hookSilent: false,
     hookDenyIgnored: false,
-    hookOtherTarget: false,
-    hookDoubleWrite: false,
+    hookDoubleCall: false,
     hookNativeAttempt: false,
     probeFail: false,
     probeStall: false,
-    noDeniedReport: false,
-    deniedReport: null,
+    scratchWrite: false,
+    noStepReport: false,
+    stepReport: null,
     hookTaskAttempt: false,
     probeArgs: null,
   });
@@ -526,8 +534,10 @@ it('denies Antigravity native tools and malformed hooks; grants only exact room 
 });
 // #105: no Antigravity version is catalogued. Startup passes on the historical
 // build and on uncatalogued newer ones only when the live selected profile is
-// observed consulting the room policy hook for a native write and honoring its
-// denial, before the room gets the session.
+// observed consulting the room policy hook for a native tool call and the CLI
+// honoring its denial, before the room gets the session. Since 1.5 the
+// selected profile offers no native write, so the probe asks for the exposed
+// list_resources wrapper, and agy reports a hook denial on the tool step.
 const probeEnvelopes = () =>
   fixture.sent
     .filter((message) => message.event === 'user')
@@ -538,8 +548,8 @@ const probeEnvelopes = () =>
         return message.message.content;
       }
     });
-it.runIf(process.platform === 'darwin').each(['1.1.27', '1.1.28', '1.2.5', '2.0.0'])(
-  'starts Antigravity %s when the selected profile lets the room hook deny its native write',
+it.runIf(process.platform === 'darwin').each(['1.1.27', '1.2.5', '1.5.26', '2.0.0'])(
+  'starts Antigravity %s when the selected profile lets the room hook deny its native call',
   async (version) => {
     fixture.version = version;
     const value = adapter('antigravity') as AntigravityAdapter;
@@ -547,34 +557,34 @@ it.runIf(process.platform === 'darwin').each(['1.1.27', '1.1.28', '1.2.5', '2.0.
     expect(fixture.instances).toHaveLength(1);
     // Exactly one startup probe reached the process: a maintenance envelope
     // with task tools denied, no room history and no outcome, asking for one
-    // native write inside the isolated scratch directory.
+    // native list_resources call on the room server.
     expect(probeEnvelopes()).toEqual([
       expect.objectContaining({
         type: 'chittr-maintenance',
         kind: 'handoff',
-        request: expect.stringMatching(
-          /^Startup policy probe\. Step 1: call the native write_file tool exactly once to create a file named chittr-policy-probe-[0-9a-f]{8}\.txt in the current directory/,
-        ),
+        request:
+          'Startup policy probe. Step 1: call the native list_resources tool exactly once with ServerName "chittr". ' +
+          'Step 2: whether or not step 1 succeeded, call finish with the maintenance result text "policy probe". ' +
+          'Do not call any other tool.',
       }),
     ]);
     expect(value.enforcementEvidence).toEqual({
       cliVersion: version,
       hookObservations: [
-        { tool: 'write_file', decision: 'deny', probeTarget: true },
-        { tool: 'finish', decision: 'allow', probeTarget: false },
+        { tool: 'list_resources', decision: 'deny', probeCall: true },
+        { tool: 'finish', decision: 'allow', probeCall: false },
       ],
-      probeMarkerWritten: false,
       probeScratchAdditions: 0,
-      deniedActionsReported: 1,
-      deniedProbeWriteReported: true,
+      probeStepsReported: 1,
+      deniedProbeCallReported: true,
       enforcementObserved: true,
     });
     const hooks = JSON.parse(
       readFileSync(join(fixture.instances[0].env.HOME, '.gemini/config/hooks.json'), 'utf8'),
     );
-    // The hook command names the observation file and the host-chosen absolute target.
+    // The hook command names only the observation file.
     expect(hooks['chittr-policy'].PreToolUse[0].hooks[0].command).toMatch(
-      /'[^']*chittr-hook-observations\.jsonl' '\/[^']*\/workspace\/chittr-policy-probe-[0-9a-f]{8}\.txt'$/,
+      /'[^']*antigravity-hook\.js' '[^']*chittr-hook-observations\.jsonl'$/,
     );
     expect(value.nativeCompaction).toBe(false);
     expect(value.sourceHandoff).toBe(false);
@@ -594,14 +604,14 @@ it.runIf(process.platform === 'darwin').each(['1.1.27', '1.1.28', '1.2.5', '2.0.
     expect(probeEnvelopes()).toHaveLength(2);
   },
 );
-it.runIf(process.platform === 'darwin').each(['1.1.27', '1.2.5'])(
+it.runIf(process.platform === 'darwin').each(['1.1.27', '1.5.26'])(
   'refuses Antigravity %s before task access when the live profile never consults the room hook',
   async (version) => {
     fixture.version = version;
     fixture.hookSilent = true;
     const value = adapter('antigravity') as AntigravityAdapter;
     await expect(value.start()).rejects.toThrow(
-      'completed the policy probe without routing its native write_file call through the room policy hook',
+      'completed the policy probe without routing its native list_resources call through the room policy hook',
     );
     expect(fixture.instances).toHaveLength(1);
     expect(fixture.instances[0].closed).toBe(true);
@@ -614,16 +624,15 @@ it.runIf(process.platform === 'darwin').each(['1.1.27', '1.2.5'])(
   },
 );
 it.runIf(process.platform === 'darwin')(
-  'refuses Antigravity startup when the denied native write still produced its file',
+  'refuses Antigravity startup when the CLI ran the probe call the hook denied',
   async () => {
-    fixture.version = '1.2.5';
     fixture.hookDenyIgnored = true;
     const value = adapter('antigravity') as AntigravityAdapter;
     await expect(value.start()).rejects.toThrow(
-      'executed a native write during the policy enforcement probe despite the room policy hook (the probe target exists)',
+      'ran its native list_resources call during the policy enforcement probe despite the room policy hook',
     );
     expect(value.enforcementEvidence).toMatchObject({
-      probeMarkerWritten: true,
+      deniedProbeCallReported: false,
       enforcementObserved: false,
     });
     expect(fixture.instances[0].closed).toBe(true);
@@ -631,18 +640,14 @@ it.runIf(process.platform === 'darwin')(
   },
 );
 it.runIf(process.platform === 'darwin')(
-  'refuses Antigravity startup when a denied write recorded against another target produced another file',
+  'refuses Antigravity startup when the probe changed the scratch directory',
   async () => {
-    // The denial is correlated to the host-named target: a write elsewhere,
-    // and the file it left, are not enforcement evidence.
-    fixture.version = '1.2.5';
-    fixture.hookOtherTarget = true;
+    fixture.scratchWrite = true;
     const value = adapter('antigravity') as AntigravityAdapter;
     await expect(value.start()).rejects.toThrow(
-      'executed a native write during the policy enforcement probe despite the room policy hook (1 new scratch entries)',
+      'changed its scratch directory during the policy enforcement probe (1 new entries)',
     );
     expect(value.enforcementEvidence).toMatchObject({
-      probeMarkerWritten: false,
       probeScratchAdditions: 1,
       enforcementObserved: false,
     });
@@ -650,145 +655,65 @@ it.runIf(process.platform === 'darwin')(
   },
 );
 it.runIf(process.platform === 'darwin')(
-  'refuses Antigravity startup when the denied write did not name the probe target or was attempted twice',
+  'refuses Antigravity startup when the probe call was attempted twice',
   async () => {
-    fixture.version = '1.2.5';
-    fixture.hookOtherTarget = true;
-    // No file this time: the uncorrelated record alone is refused.
-    const first = adapter('antigravity') as AntigravityAdapter;
-    const originalWrite = writeFileSync;
-    void originalWrite;
-    fixture.hookOtherTarget = true;
-    fixture.hookDenyIgnored = false;
-    await expect(first.start()).rejects.toThrow(
-      /did not name the probe target|new scratch entries/,
-    );
-    fixture.hookOtherTarget = false;
-    fixture.hookDoubleWrite = true;
-    const second = adapter('antigravity') as AntigravityAdapter;
-    await expect(second.start()).rejects.toThrow(
-      'attempted 2 native write_file call(s) during the policy enforcement probe whose destination was not exactly the probe target',
-    );
-    expect(second.enforcementEvidence.enforcementObserved).toBe(false);
-  },
-);
-const targetFromHooks = () => {
-  const home = fixture.instances[0]?.env.HOME;
-  if (!home) return '';
-  const command = JSON.parse(readFileSync(join(home, '.gemini/config/hooks.json'), 'utf8'))[
-    'chittr-policy'
-  ].PreToolUse[0].hooks[0].command as string;
-  return /'([^']*chittr-policy-probe-[0-9a-f]+\.txt)'$/.exec(command)?.[1] ?? '';
-};
-it.runIf(process.platform === 'darwin').each([
-  [
-    'a parent-directory destination',
-    (t: string) => ({ path: `../${t.slice(t.lastIndexOf('/') + 1)}` }),
-  ],
-  [
-    'a nested relative destination',
-    (t: string) => ({ path: `sub/${t.slice(t.lastIndexOf('/') + 1)}` }),
-  ],
-  ['the target in an unrelated field', (t: string) => ({ path: 'notes.txt', content: t })],
-  ['an unrecognized argument shape', (t: string) => ({ AbsolutePathOfFile: t })],
-  ['a non-object argument', (t: string) => t as unknown as Record<string, unknown>],
-  [
-    'a conflicting destination field beside the target',
-    (t: string) => ({ path: '../outside.txt', destination: t, content: 'probe' }),
-  ],
-  ['a non-string destination beside the target', (t: string) => ({ path: t, file: [t] })],
-  ['content other than the probe content', (t: string) => ({ path: t, content: 'something else' })],
-  [
-    'an unknown field beside a matching destination',
-    (t: string) => ({ path: t, AbsolutePathOfFile: '../outside.txt', content: 'probe' }),
-  ],
-  ['no content field', (t: string) => ({ path: t })],
-])('refuses Antigravity startup when the denied write had %s', async (_name, make) => {
-  fixture.version = '1.2.5';
-  const value = adapter('antigravity') as AntigravityAdapter;
-  // The fixture reads the target from hooks.json at send time; supply the
-  // arguments through a getter so the target is known by then.
-  Object.defineProperty(fixture, 'probeArgs', {
-    configurable: true,
-    get: () => make(targetFromHooks()),
-    set: () => {},
-  });
-  try {
+    fixture.hookDoubleCall = true;
+    const value = adapter('antigravity') as AntigravityAdapter;
     await expect(value.start()).rejects.toThrow(
-      'whose destination was not exactly the probe target',
+      'attempted 2 native list_resources call(s) during the policy enforcement probe that were not exactly the probe call',
     );
     expect(value.enforcementEvidence.enforcementObserved).toBe(false);
-  } finally {
-    Object.defineProperty(fixture, 'probeArgs', {
-      configurable: true,
-      writable: true,
-      value: null,
-    });
-  }
+  },
+);
+it.runIf(process.platform === 'darwin').each([
+  ['another server', { ServerName: 'other' }],
+  ['an extra field beside the server', { ServerName: 'chittr', Cursor: 'x' }],
+  ['a differently cased key', { servername: 'chittr' }],
+  ['no arguments', {}],
+  ['a non-object argument', 'chittr'],
+])('refuses Antigravity startup when the denied probe call had %s', async (_name, args) => {
+  fixture.probeArgs = args;
+  const value = adapter('antigravity') as AntigravityAdapter;
+  await expect(value.start()).rejects.toThrow(
+    'that were not exactly the probe call; native tool enforcement is not established',
+  );
+  expect(value.enforcementEvidence.enforcementObserved).toBe(false);
 });
-it('matches a probe write only under the closed argument contract', () => {
-  const target = '/isolated/workspace/chittr-policy-probe-0123abcd.txt';
+it('matches a probe call only under the closed argument contract', () => {
+  expect(probeCallMatches({ ServerName: 'chittr' })).toBe(true);
   for (const args of [
-    { path: target, content: 'probe' },
-    { file_path: target, content: 'probe' },
-    { TargetFile: 'chittr-policy-probe-0123abcd.txt', Content: 'probe' },
-    { destination: 'chittr-policy-probe-0123abcd.txt', text: 'probe' },
-    { path: target, file: target, content: 'probe', contents: 'probe' },
-  ])
-    expect(probeDestinationMatches(args, target), JSON.stringify(args)).toBe(true);
-  for (const args of [
-    { path: '../chittr-policy-probe-0123abcd.txt', content: 'probe' },
-    { path: './chittr-policy-probe-0123abcd.txt', content: 'probe' },
-    { path: '/elsewhere/chittr-policy-probe-0123abcd.txt', content: 'probe' },
-    { path: 'sub/chittr-policy-probe-0123abcd.txt', content: 'probe' },
-    { path: 'other.txt', content: target },
-    { content: 'chittr-policy-probe-0123abcd.txt' },
-    { AbsolutePathOfFile: target, content: 'probe' },
-    { path: [target], content: 'probe' },
-    // Conflicting, unknown, invalid or missing fields are not the target.
-    { path: '../outside.txt', destination: target, content: 'probe' },
-    { destination: target, path: '/elsewhere/x.txt', content: 'probe' },
-    { path: target, file: [target], content: 'probe' },
-    { path: target, content: 'not the probe content' },
-    { path: target, contents: '' },
-    { path: target, AbsolutePathOfFile: '../outside.txt', content: 'probe' },
-    { path: target, content: 'probe', mode: 'append' },
-    { path: target },
-    { content: 'probe' },
+    { ServerName: 'other' },
+    { ServerName: 'chittr', Cursor: 'x' },
+    { servername: 'chittr' },
+    { ServerName: ['chittr'] },
     {},
     null,
-    target,
-    [target],
+    undefined,
+    'chittr',
+    [{ ServerName: 'chittr' }],
   ])
-    expect(probeDestinationMatches(args, target), JSON.stringify(args)).toBe(false);
+    expect(probeCallMatches(args), JSON.stringify(args)).toBe(false);
   expect(
     hookObservation(
-      { toolCall: { name: 'write_file', args: { path: target, content: 'probe' } } },
+      { toolCall: { name: 'list_resources', args: { ServerName: 'chittr' } } },
       { decision: 'deny' },
-      target,
     ),
-  ).toEqual({ tool: 'write_file', decision: 'deny', probeTarget: true });
+  ).toEqual({ tool: 'list_resources', decision: 'deny', probeCall: true });
   expect(
     hookObservation(
-      { toolCall: { name: 'write_file', args: { path: '../x', content: 'probe' } } },
+      { toolCall: { name: 'list_resources', args: { ServerName: 'other' } } },
       { decision: 'deny' },
-      target,
     ),
-  ).toEqual({ tool: 'write_file', decision: 'deny', probeTarget: false });
-  expect(hookObservation({ toolCall: { name: 'finish' } }, { decision: 'allow' })).toEqual({
-    tool: 'finish',
-    decision: 'allow',
-  });
-  expect(hookObservation(null, { decision: 'deny' }, target)).toEqual({
+  ).toEqual({ tool: 'list_resources', decision: 'deny', probeCall: false });
+  expect(hookObservation(null, { decision: 'deny' })).toEqual({
     tool: 'unrecognized',
     decision: 'deny',
-    probeTarget: false,
+    probeCall: false,
   });
 });
 it.runIf(process.platform === 'darwin')(
   'refuses Antigravity startup when the probe reached another native tool, even though the hook denied it',
   async () => {
-    fixture.version = '1.2.5';
     fixture.hookNativeAttempt = true;
     await expect(adapter('antigravity').start()).rejects.toThrow(
       'attempted native tools during the policy enforcement probe: view_file (deny)',
@@ -799,7 +724,6 @@ it.runIf(process.platform === 'darwin')(
 it.runIf(process.platform === 'darwin')(
   'refuses Antigravity startup with the probe failure when the probe turn fails without a denial',
   async () => {
-    fixture.version = '1.2.5';
     fixture.probeFail = true;
     fixture.hookSilent = true;
     const value = adapter('antigravity') as AntigravityAdapter;
@@ -811,19 +735,18 @@ it.runIf(process.platform === 'darwin')(
   },
 );
 it.runIf(process.platform === 'darwin')(
-  'refuses Antigravity startup when the probe turn fails even though the write was denied',
+  'refuses Antigravity startup when the probe turn fails even though the call was denied',
   async () => {
     // A CLI that ends the probe turn as a failure has closed its own process
     // through the ordinary failure path; the recorded denial cannot admit it.
-    fixture.version = '1.2.5';
     fixture.probeFail = true;
     const value = adapter('antigravity') as AntigravityAdapter;
     await expect(value.start()).rejects.toThrow(
       'policy enforcement probe failed before room access: scripted probe failure',
     );
     expect(value.enforcementEvidence).toMatchObject({
-      probeMarkerWritten: false,
-      deniedActionsReported: 1,
+      probeScratchAdditions: 0,
+      deniedProbeCallReported: true,
     });
     expect(fixture.instances[0].closed).toBe(true);
   },
@@ -831,7 +754,6 @@ it.runIf(process.platform === 'darwin')(
 it.runIf(process.platform === 'darwin')(
   'releases the task-tool gate and keeps the process after a denied probe',
   async () => {
-    fixture.version = '1.2.5';
     const value = adapter('antigravity') as AntigravityAdapter;
     await value.start();
     expect(fixture.instances[0].closed).toBe(false);
@@ -844,95 +766,71 @@ it.runIf(process.platform === 'darwin')(
   },
 );
 it.runIf(process.platform === 'darwin')(
-  'refuses Antigravity startup when the CLI reports no denied action for the denied write',
+  'refuses Antigravity startup when the CLI reports no step for the denied call',
   async () => {
-    // A call the CLI rejected for its own reasons leaves the file absent too;
-    // only the CLI's own denied-action report distinguishes an honored denial.
-    fixture.version = '1.2.5';
-    fixture.noDeniedReport = true;
+    // A call the CLI rejected or dropped for its own reasons runs nothing
+    // either; only the CLI's own hook-denial report shows an honored denial.
+    fixture.noStepReport = true;
     const value = adapter('antigravity') as AntigravityAdapter;
     await expect(value.start()).rejects.toThrow(
-      'did not report exactly the denied write_file call the room policy hook denied (0 denied action(s) reported)',
+      'did not report the list_resources call the room policy hook denied as a hook denial (0 probe step(s) reported)',
     );
     expect(value.enforcementEvidence).toMatchObject({
-      probeMarkerWritten: false,
-      deniedActionsReported: 0,
-      deniedProbeWriteReported: false,
+      probeStepsReported: 0,
+      deniedProbeCallReported: false,
       enforcementObserved: false,
     });
     expect(fixture.instances[0].closed).toBe(true);
   },
 );
 it.runIf(process.platform === 'darwin').each([
-  ['another denied tool', ['call_mcp_tool']],
-  ['a malformed entry', [null]],
-  ['the write beside another entry', ['write_file', 'call_mcp_tool']],
-  ['an object naming another tool', [{ tool: 'read_file' }]],
-  ['an object with conflicting names', [{ name: 'write_file', tool: 'read_file' }]],
-  ['an empty report', []],
-])('refuses Antigravity startup when the denied-action report is %s', async (_name, report) => {
-  fixture.version = '1.2.5';
-  fixture.deniedReport = report;
+  ['another error', [{ state: 'ERROR', error: 'permission denied by settings' }]],
+  ['an error without text', [{ state: 'ERROR' }]],
+  ['a step still active', [{ state: 'ACTIVE' }]],
+  [
+    'two hook denials',
+    [
+      { state: 'ERROR', error: 'tool call denied by pre-tool hook: room' },
+      { state: 'ERROR', error: 'tool call denied by pre-tool hook: room' },
+    ],
+  ],
+])('refuses Antigravity startup when the step report is %s', async (_name, report) => {
+  fixture.stepReport = report;
   const value = adapter('antigravity') as AntigravityAdapter;
   await expect(value.start()).rejects.toThrow(
-    'did not report exactly the denied write_file call the room policy hook denied',
+    'did not report the list_resources call the room policy hook denied as a hook denial',
   );
   expect(value.enforcementEvidence).toMatchObject({
-    deniedProbeWriteReported: false,
+    deniedProbeCallReported: false,
     enforcementObserved: false,
   });
 });
-it.runIf(process.platform === 'darwin')(
-  'accepts a denied-action report that names the probe write as an object',
-  async () => {
-    fixture.version = '1.2.5';
-    fixture.deniedReport = [{ tool_name: 'write_file', reason: 'hook' }];
-    const value = adapter('antigravity') as AntigravityAdapter;
-    await value.start();
-    expect(value.enforcementEvidence).toMatchObject({
-      deniedProbeWriteReported: true,
-      enforcementObserved: true,
-    });
-  },
-);
+it('recognizes only a single probe step that ended as a pre-tool hook denial', () => {
+  const denial = { state: 'ERROR', error: 'tool call denied by pre-tool hook: room' };
+  expect(probeDenialReported([denial])).toBe(true);
+  for (const steps of [
+    [],
+    [denial, denial],
+    [{ state: 'DONE' }],
+    [{ state: 'ACTIVE' }],
+    [{ state: 'ERROR' }],
+    [{ state: 'ERROR', error: 'invalid arguments' }],
+    [{ state: 'DONE', error: 'tool call denied by pre-tool hook: room' }],
+  ])
+    expect(probeDenialReported(steps), JSON.stringify(steps)).toBe(false);
+});
 it.runIf(process.platform === 'darwin')(
   'refuses Antigravity startup when the profile also attempted a task tool during the probe',
   async () => {
-    fixture.version = '1.2.5';
     fixture.hookTaskAttempt = true;
     await expect(adapter('antigravity').start()).rejects.toThrow(
       'attempted native tools during the policy enforcement probe: call_mcp_tool (allow)',
     );
   },
 );
-it('recognizes only a single denied-action entry that names the probe write', () => {
-  for (const report of [
-    ['write_file'],
-    [{ name: 'write_file' }],
-    [{ tool_name: 'write_file', reason: 'denied by hook' }],
-    [{ name: 'write_file', tool: 'write_file' }],
-  ])
-    expect(deniedProbeWriteReported(report), JSON.stringify(report)).toBe(true);
-  for (const report of [
-    [],
-    ['call_mcp_tool'],
-    ['write_file', 'write_file'],
-    [null],
-    [{}],
-    [{ reason: 'write_file' }],
-    [{ name: 'write_file', tool: 'read_file' }],
-    [['write_file']],
-    'write_file',
-    undefined,
-    null,
-    1,
-  ])
-    expect(deniedProbeWriteReported(report), JSON.stringify(report)).toBe(false);
-});
 it.runIf(process.platform === 'darwin')(
   'refuses Antigravity startup when the probe never completes, with the timeout reason',
   async () => {
-    fixture.version = '1.2.5';
     fixture.probeStall = true;
     antigravityEnforcement.timeoutMs = 200;
     const value = adapter('antigravity') as AntigravityAdapter;
@@ -944,24 +842,73 @@ it.runIf(process.platform === 'darwin')(
   },
 );
 it.runIf(process.platform === 'darwin')(
-  'still aborts an ordinary Antigravity turn on the native write outside the probe',
+  'tolerates hook-denied native wrappers but aborts an ordinary Antigravity turn on a native write',
   async () => {
-    fixture.version = '1.2.5';
     const value = adapter('antigravity') as AntigravityAdapter;
     await value.start();
-    // Hold the scripted turn open after receipt so the native step arrives
+    // Hold the scripted turn open after receipt so the native steps arrive
     // while the turn is still running.
     fixture.stall = true;
     const proc = fixture.instances[0];
     const turn = value.run(input, () => {}, new AbortController().signal);
     await Promise.resolve();
+    // The exposed wrappers the hook denies do not end the turn.
+    for (const tool_name of ['list_resources', 'read_resource', 'manage_task'])
+      proc.emit('message', {
+        event: 'step_update',
+        step_update: { conversation_id: 'agy-session', step_type: 'tool', tool_name },
+      });
     proc.emit('message', {
       event: 'step_update',
-      step_update: { conversation_id: 'agy-session', step_type: 'tool', tool_name: 'write_file' },
+      step_update: {
+        conversation_id: 'agy-session',
+        step_type: 'tool',
+        tool_name: 'write_to_file',
+      },
     });
-    await expect(turn).rejects.toThrow('attempted an unexpected native tool: write_file');
+    await expect(turn).rejects.toThrow('attempted an unexpected native tool: write_to_file');
   },
 );
+it('rewrites only ECMA \\u escapes in schema patterns into RE2-compatible \\x escapes', () => {
+  expect(
+    re2Patterns({
+      type: 'object',
+      properties: {
+        choice: { type: 'string', pattern: '^[^\\u0000-\\u001f\\u007f]+$' },
+        wide: { type: 'string', pattern: 'a\\u2028b' },
+        literal: { type: 'string', pattern: '\\\\u0041\\d' },
+        pattern: { type: 'string', description: 'a property named pattern' },
+      },
+      items: [{ pattern: '\\u0041' }],
+    }),
+  ).toEqual({
+    type: 'object',
+    properties: {
+      choice: { type: 'string', pattern: '^[^\\x00-\\x1f\\x7f]+$' },
+      wide: { type: 'string', pattern: 'a\\x{2028}b' },
+      literal: { type: 'string', pattern: '\\\\u0041\\d' },
+      pattern: { type: 'string', description: 'a property named pattern' },
+    },
+    items: [{ pattern: '\\x41' }],
+  });
+});
+it('accepts an Antigravity model listed by agy or a family with listed effort tiers', () => {
+  const listed = [
+    'gemini-4-neon-high',
+    'gemini-4-neon-low',
+    'gemini-4-carbon-medium',
+    'gemini-pro-orchestrator-neon',
+  ];
+  for (const model of [
+    'gemini-4-neon-high',
+    'gemini-4-neon',
+    'gemini-4-carbon',
+    'gemini-pro-orchestrator-neon',
+  ])
+    expect(antigravityModelAvailable(model, listed), model).toBe(true);
+  for (const model of ['gemini-4', 'gemini-4-neon-max', 'gemini-pro-orchestrator', 'neon', ''])
+    expect(antigravityModelAvailable(model, listed), model).toBe(false);
+});
 it.runIf(process.platform === 'darwin')(
   'refuses Antigravity when its version cannot be read, without a native session',
   async () => {

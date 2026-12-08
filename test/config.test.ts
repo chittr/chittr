@@ -243,7 +243,7 @@ it.each([
   ['codex', ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']],
   ['claude', ['low', 'medium', 'high', 'xhigh', 'max']],
   ['grok', ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']],
-  ['antigravity', ['low', 'medium', 'high']],
+  ['antigravity', ['low', 'medium', 'high', 'xhigh', 'max']],
 ] as const)('accepts the effort vocabulary for %s', (provider, levels) => {
   const { home, project } = fixture();
   for (const effort of levels) {
@@ -265,9 +265,9 @@ it.each(['agents', 'defaultAgents'])(
       ['codex', 'auto', 'none, minimal, low, medium, high, xhigh, max, ultra'],
       ['claude', 'minimal', 'low, medium, high, xhigh, max'],
       ['grok', 'ultra', 'none, minimal, low, medium, high, xhigh, max'],
-      ['antigravity', 'max', 'low, medium, high'],
-      ['antigravity', 'HIGH', 'low, medium, high'],
-      ['antigravity', '', 'low, medium, high'],
+      ['antigravity', 'ultra', 'low, medium, high, xhigh, max'],
+      ['antigravity', 'HIGH', 'low, medium, high, xhigh, max'],
+      ['antigravity', '', 'low, medium, high, xhigh, max'],
     ]) {
       writeFileSync(
         path,

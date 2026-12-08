@@ -320,7 +320,7 @@ disposition are documented in [image support](image-support.md#codex-native-imag
 decided by the same live requirements as a recorded one, not by its version. The
 approved Claude mapping and rerun procedure are documented in
 [image support](image-support.md#claude-native-image-mapping).
-Antigravity connects on any version whose startup enforcement probe observes the room policy hook denying the selected profile's native write, and Antigravity images are unsupported in this release on any version. Resumed Codex threads that pass startup's native policy checks take images like fresh ones. [Image release status](compatibility.md#image-release-status-issue-58) lists the configurations that are enabled now.
+Antigravity connects on any version whose startup enforcement probe observes the room policy hook denying the selected profile's native `list_resources` call, and Antigravity images are unsupported in this release on any version. Resumed Codex threads that pass startup's native policy checks take images like fresh ones. [Image release status](compatibility.md#image-release-status-issue-58) lists the configurations that are enabled now.
 
 The C2 native-initial acceptance record (`persistent-image-initial-2026-09-12.json`, private historical record)
 passed through `RoomController.stageAttachment` and `RoomController.submit` at

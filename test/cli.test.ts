@@ -132,7 +132,7 @@ it('reports the package version and Chittr help from a different launch director
   }
 });
 
-it.each(['detected', 'configured'])('doctor checks only launch providers when %s', (mode) => {
+it.each(['detected', 'configured'])('doctor checks every supported provider when %s', (mode) => {
   const workspace = mkdtempSync(join(tmpdir(), 'chittr-doctor-providers-'));
   const entry = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
   const bin = join(workspace, 'bin');
@@ -183,6 +183,7 @@ if (process.argv[2] === '--version') {
     expect(result.stderr).toBe('');
     const report = JSON.parse(result.stdout);
     expect(report.agents.map((agent: { provider: string }) => agent.provider).sort()).toEqual([
+      'antigravity',
       'claude',
       'codex',
       'grok',
@@ -192,7 +193,7 @@ if (process.argv[2] === '--version') {
       .split('\n')
       .map((line) => JSON.parse(line));
     expect(invocations.length).toBeGreaterThan(0);
-    expect(invocations.some((call) => call.command === 'agy')).toBe(false);
+    expect(invocations.some((call) => call.command === 'agy')).toBe(true);
   } finally {
     rmSync(workspace, { recursive: true, force: true });
   }
