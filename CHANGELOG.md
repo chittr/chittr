@@ -2,17 +2,16 @@
 
 Notable changes to `@chittr/cli`. Versions follow [Semantic Versioning](https://semver.org); before 1.0, a minor version can change behavior.
 
-## [Unreleased]
+## [0.4.0] - 2026-12-08
 
 ### Added
 
-- Antigravity (Gemini) is a supported provider. Setup offers it when `agy` is installed, and `chittr doctor` checks it. `effort` accepts `xhigh` and `max`, and `model` accepts a family such as `gemini-4-hydrogen` alongside `effort`; [Antigravity models](docs/configuration.md#antigravity-models) explains how the two combine. Antigravity still can't receive images: an image sent to it fails with the reason, and text chat with it continues.
-
-- `conversation.turn_timeout_minutes` sets how long an agent turn may run before Chittr interrupts it and keeps its messages for retry. A project config overrides the user config, and the default stays 10 minutes. Idle `/reload` applies a change to the next turn without restarting agents, and `/config` shows the effective value. Context maintenance, such as the catch-up after `/reconnect` or compaction, keeps its built-in limits.
+- Antigravity (Gemini) is a supported provider. Setup offers it when `agy` is installed, and `chittr doctor` checks it. `effort` accepts `xhigh` and `max`, and `model` accepts a family such as `gemini-4-hydrogen` alongside `effort`; [Antigravity models](docs/configuration.md#antigravity-models) explains how the two combine. Antigravity still can't receive images: an image sent to it fails with the reason, and text chat with it continues. ([#26])
+- `conversation.turn_timeout_minutes` sets how long an agent turn may run before Chittr interrupts it and keeps its messages for retry. A project config overrides the user config, and the default stays 10 minutes. Idle `/reload` applies a change to the next turn without restarting agents, and `/config` shows the effective value. Context maintenance, such as the catch-up after `/reconnect` or compaction, keeps its built-in limits. ([#25])
 
 ### Fixed
 
-- Antigravity connects with `agy` 1.5. Its startup safety check now asks for a native `list_resources` call and reads the hook denial from the CLI's tool step, because 1.5 offers the Chittr profile no native write tool and reports hook denials there. The response schema passed to `agy` uses `\xHH` escapes, which its validator accepts, and a turn no longer fails when Gemini tries the denied `manage_task` tool.
+- Antigravity connects with `agy` 1.5. Its startup safety check now asks for a native `list_resources` call and reads the hook denial from the CLI's tool step, because 1.5 offers the Chittr profile no native write tool and reports hook denials there. The response schema passed to `agy` uses `\xHH` escapes, which its validator accepts, and a turn no longer fails when Gemini tries the denied `manage_task` tool. ([#26])
 
 ## [0.3.0] - 2026-10-06
 
@@ -48,6 +47,7 @@ Notable changes to `@chittr/cli`. Versions follow [Semantic Versioning](https://
 
 First public preview.
 
+[0.4.0]: https://github.com/chittr/chittr/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/chittr/chittr/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/chittr/chittr/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/chittr/chittr/tree/v0.1.0
@@ -59,3 +59,5 @@ First public preview.
 [#11]: https://github.com/chittr/chittr/pull/11
 [#12]: https://github.com/chittr/chittr/pull/12
 [#19]: https://github.com/chittr/chittr/pull/19
+[#25]: https://github.com/chittr/chittr/pull/25
+[#26]: https://github.com/chittr/chittr/pull/26
