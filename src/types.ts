@@ -47,6 +47,7 @@ export interface RoomConfig {
   skills?: { enabled: boolean };
   followUpTurns: number;
   turnTimeoutMinutes?: number;
+  startupCheckTimeoutSeconds?: number;
   agents: Record<string, AgentConfig>;
   sources: string[];
   provenance: Record<string, string>;

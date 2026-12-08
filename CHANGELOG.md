@@ -2,6 +2,16 @@
 
 Notable changes to `@chittr/cli`. Versions follow [Semantic Versioning](https://semver.org); before 1.0, a minor version can change behavior.
 
+## [Unreleased]
+
+### Added
+
+- `conversation.startup_check_timeout_seconds` sets how long Antigravity's startup safety check may take, in whole seconds from 1 to 3600. It merges like `turn_timeout_minutes`, applies when a participant connects, and `chittr doctor` uses it too. `/config` shows the effective value.
+
+### Fixed
+
+- Antigravity's startup safety check now waits 120 seconds by default instead of 60. Higher-effort models think for a minute or more before the check's tool call, so they failed to connect with "policy enforcement probe timed out". The timeout message now names the limit and the setting.
+
 ## [0.4.0] - 2026-12-08
 
 ### Added
