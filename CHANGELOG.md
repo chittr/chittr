@@ -2,15 +2,15 @@
 
 Notable changes to `@chittr/cli`. Versions follow [Semantic Versioning](https://semver.org); before 1.0, a minor version can change behavior.
 
-## [Unreleased]
+## [0.4.1] - 2026-12-08
 
 ### Added
 
-- `conversation.startup_check_timeout_seconds` sets how long Antigravity's startup safety check may take, in whole seconds from 1 to 3600. It merges like `turn_timeout_minutes`, applies when a participant connects, and `chittr doctor` uses it too. `/config` shows the effective value.
+- `conversation.startup_check_timeout_seconds` sets how long Antigravity's startup safety check may take, in whole seconds from 1 to 3600. It merges like `turn_timeout_minutes`, applies when a participant connects, and `chittr doctor` uses it too. `/config` shows the effective value. ([#29])
 
 ### Fixed
 
-- Antigravity's startup safety check now waits 120 seconds by default instead of 60. Higher-effort models think for a minute or more before the check's tool call, so they failed to connect with "policy enforcement probe timed out". The timeout message now names the limit and the setting.
+- Antigravity's startup safety check now waits 120 seconds by default instead of 60. Higher-effort models think for a minute or more before the check's tool call, so they failed to connect with "policy enforcement probe timed out". The timeout message now names the limit and the setting. ([#29])
 
 ## [0.4.0] - 2026-12-08
 
@@ -57,6 +57,7 @@ Notable changes to `@chittr/cli`. Versions follow [Semantic Versioning](https://
 
 First public preview.
 
+[0.4.1]: https://github.com/chittr/chittr/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/chittr/chittr/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/chittr/chittr/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/chittr/chittr/compare/v0.1.0...v0.2.0
@@ -71,3 +72,4 @@ First public preview.
 [#19]: https://github.com/chittr/chittr/pull/19
 [#25]: https://github.com/chittr/chittr/pull/25
 [#26]: https://github.com/chittr/chittr/pull/26
+[#29]: https://github.com/chittr/chittr/pull/29
