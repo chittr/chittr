@@ -20,6 +20,7 @@ import {
   processOutputSchema as outputSchema,
   parseOutcomes,
   previewText,
+  startupCheckTimeout,
   turnPrompt,
   turnTimeout,
 } from '../protocol.js';
@@ -156,8 +157,6 @@ export function antigravityEnforcementProbe(): string {
     'maintenance result text "policy probe". Do not call any other tool.'
   );
 }
-/** Mutable so deterministic tests can bound the wait; the product value is 60 s. */
-export const antigravityEnforcement = { timeoutMs: 60000 };
 /** The final state agy reported for one native tool step, and its error text. */
 export interface ProbeStep {
   state?: string;
@@ -431,7 +430,11 @@ ${JSON.stringify(toolSpecs(commandMode(this.config)))}
   private async probeEnforcement(observations: string, cwd: string): Promise<void> {
     const before = new Set(readdirSync(cwd));
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), antigravityEnforcement.timeoutMs);
+    // The configured limit (120 s by default). Higher-effort models can think
+    // for a minute or more before the probe's one tool call: gemini-4-carbon at
+    // high effort took 80-100 s on agy 1.5.26.
+    const limit = startupCheckTimeout(this.config);
+    const timer = setTimeout(() => controller.abort(), limit.ms);
     const proc = this.proc;
     // The final state of each probe-tool step, keyed by step index.
     const steps = new Map<unknown, ProbeStep>();
@@ -470,7 +473,7 @@ ${JSON.stringify(toolSpecs(commandMode(this.config)))}
     }
     if (controller.signal.aborted)
       throw new Error(
-        'Antigravity policy enforcement probe timed out before room access; native tool enforcement is not established',
+        `Antigravity policy enforcement probe timed out after ${limit.label}, before room access; native tool enforcement is not established. A slower model or higher effort may need a larger conversation.startup_check_timeout_seconds`,
       );
     this.hookObservations = readHookObservations(observations);
     this.probeSteps = [...steps.values()];

@@ -45,7 +45,7 @@ function rpc(method, params) {
 }
 try {
   const init = await rpc('initialize', {
-    clientInfo: { name: 'chittr', version: '0.4.0' },
+    clientInfo: { name: 'chittr', version: '0.4.1' },
     capabilities: { experimentalApi: true },
   });
   proc.stdin.write(JSON.stringify({ method: 'initialized', params: {} }) + '\n');

@@ -98,7 +98,7 @@ agents:
     effort: xhigh
 ```
 
-Chittr checks at startup that `agy models` lists the model or one of its family's levels. `agy` then rejects two combinations: a full ID with any `effort`, such as `gemini-4-neon-low` with `effort: high`, and a level the family doesn't have, such as `gemini-4-carbon` with `effort: xhigh`. That participant is unavailable and shows the `agy` error, which lists the family's levels. Fix the config and run `/reload`. No current family has `max`.
+Chittr checks at startup that `agy models` lists the model or one of its family's levels. `agy` then rejects two combinations: a full ID with any `effort`, such as `gemini-4-neon-low` with `effort: high`, and a level the family doesn't have, such as `gemini-4-carbon` with `effort: xhigh`. That participant is unavailable and shows the `agy` error, which lists the family's levels. Fix the config and run `/reload`. No current family has `max`. A higher level can need a longer [startup check time limit](#startup-check-time-limit).
 
 After editing `effort`, run `/reload` while all agents are idle. Only affected participants restart with fresh provider sessions and the saved public conversation, following the same lifecycle as a model change. `/config` shows each participant's configured effort and its source; `provider default` means Chittr did not override it.
 
@@ -114,6 +114,17 @@ conversation:
 The launch directory's `.agents/chittr.yaml` takes precedence, then `~/.agents/chittr.yaml`, then the 10-minute default. Like the other `conversation` settings, it merges field by field, so a project can set `follow_up_turns` and still inherit your limit. The limit applies to agent turns for every provider. Context maintenance keeps its built-in limits: 10 minutes for each step of the catch-up after `/reconnect`, and each provider's own limit for compaction.
 
 After editing it, run `/reload` while all agents are idle. The next turn uses the new limit without restarting any participant; a turn already running keeps the limit it started with. `/config` shows the effective value as `turnTimeoutMinutes`.
+
+### Startup check time limit
+
+When an Antigravity participant connects, Chittr sends it one short safety-check prompt before it joins the room. The check has its own time limit, 120 seconds by default. Higher effort makes the model think longer before it answers: with `agy` 1.5.26, `gemini-4-carbon` at `effort: high` took 80 to 100 seconds, so give high and xhigh levels a few minutes. If a participant fails with "policy enforcement probe timed out", raise the limit, in whole seconds from 1 to 3600:
+
+```yaml
+conversation:
+  startup_check_timeout_seconds: 300
+```
+
+It takes precedence and merges like `turn_timeout_minutes`. The limit is read when a participant connects, so after `/reload`, run `/reconnect @name` for a participant that already failed the check. `chittr doctor` uses the same limit. `/config` shows the effective value as `startupCheckTimeoutSeconds`.
 
 ## Several providers in one room
 

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { loadConfig, writeStarter } from '../src/config.js';
+import { startupCheckTimeout } from '../src/protocol.js';
 const roots: string[] = [];
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'chittr-config-'));
@@ -415,6 +416,41 @@ it('takes the turn time limit from the project, then the user config, then a 10-
       `version: 1\nconversation: {turn_timeout_minutes: ${invalid}}\n${roster}`,
     );
     expect(() => loadConfig(project, home)).toThrow('turn_timeout_minutes');
+  }
+});
+it('takes the startup check limit from the project, then the user config, then a 120-second default', () => {
+  const { home, project } = fixture();
+  const userPath = join(home, '.agents/chittr.yaml');
+  const projectPath = join(project, '.agents/chittr.yaml');
+  const roster = 'agents: {gemini: {provider: antigravity}}\n';
+  writeFileSync(projectPath, `version: 1\n${roster}`);
+  const defaulted = loadConfig(project, home)!;
+  expect(defaulted.startupCheckTimeoutSeconds).toBe(120);
+  expect(startupCheckTimeout(defaulted)).toEqual({ ms: 120_000, label: '120 seconds' });
+  expect(defaulted.provenance['conversation.startup_check_timeout_seconds']).toBeUndefined();
+  writeFileSync(userPath, 'version: 1\nconversation: {startup_check_timeout_seconds: 300}\n');
+  writeFileSync(projectPath, `version: 1\nconversation: {turn_timeout_minutes: 20}\n${roster}`);
+  expect(loadConfig(project, home)).toMatchObject({
+    turnTimeoutMinutes: 20,
+    startupCheckTimeoutSeconds: 300,
+    provenance: { 'conversation.startup_check_timeout_seconds': userPath },
+  });
+  writeFileSync(
+    projectPath,
+    `version: 1\nconversation: {startup_check_timeout_seconds: 1}\n${roster}`,
+  );
+  const project1 = loadConfig(project, home)!;
+  expect(project1).toMatchObject({
+    startupCheckTimeoutSeconds: 1,
+    provenance: { 'conversation.startup_check_timeout_seconds': realpathSync(projectPath) },
+  });
+  expect(startupCheckTimeout(project1).label).toBe('1 second');
+  for (const invalid of ['0', '3601', '1.5', 'ninety']) {
+    writeFileSync(
+      projectPath,
+      `version: 1\nconversation: {startup_check_timeout_seconds: ${invalid}}\n${roster}`,
+    );
+    expect(() => loadConfig(project, home)).toThrow('startup_check_timeout_seconds');
   }
 });
 it('keeps configurations without a human name valid and defaults the label to You', () => {

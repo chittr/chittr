@@ -19,7 +19,6 @@ import {
 } from '../src/antigravity-hook.js';
 import {
   AntigravityAdapter,
-  antigravityEnforcement,
   antigravityEnv,
   antigravityModelAvailable,
   antigravityProbeTool,
@@ -407,7 +406,7 @@ beforeEach(() => {
     hookTaskAttempt: false,
     probeArgs: null,
   });
-  antigravityEnforcement.timeoutMs = 60000;
+  delete config.startupCheckTimeoutSeconds;
   vi.spyOn(ToolService.prototype, 'check').mockResolvedValue();
 });
 afterEach(async () => {
@@ -832,10 +831,10 @@ it.runIf(process.platform === 'darwin')(
   'refuses Antigravity startup when the probe never completes, with the timeout reason',
   async () => {
     fixture.probeStall = true;
-    antigravityEnforcement.timeoutMs = 200;
+    config.startupCheckTimeoutSeconds = 0.2;
     const value = adapter('antigravity') as AntigravityAdapter;
     await expect(value.start()).rejects.toThrow(
-      'policy enforcement probe timed out before room access',
+      'policy enforcement probe timed out after 0.2 seconds, before room access; native tool enforcement is not established. A slower model or higher effort may need a larger conversation.startup_check_timeout_seconds',
     );
     expect(fixture.instances[0].closed).toBe(true);
     expect(existsSync(fixture.instances[0].cwd)).toBe(false);

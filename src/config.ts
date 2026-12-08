@@ -9,7 +9,7 @@ import { effortError, providerIds } from './providers.js';
 import { discoverSkills } from './skills.js';
 import { resolveCommandAccess } from './command-access.js';
 import { readInstructionFile } from './instructions.js';
-import { defaultTurnTimeoutMinutes } from './protocol.js';
+import { defaultStartupCheckTimeoutSeconds, defaultTurnTimeoutMinutes } from './protocol.js';
 
 const displayName = z
   .string()
@@ -68,6 +68,7 @@ const schema = z
       .object({
         follow_up_turns: z.number().int().min(1).max(1000).optional(),
         turn_timeout_minutes: z.number().int().min(1).max(1440).optional(),
+        startup_check_timeout_seconds: z.number().int().min(1).max(3600).optional(),
       })
       .strict()
       .optional(),
@@ -115,6 +116,7 @@ export function loadConfig(
     skills: { enabled: true },
     followUpTurns: 8,
     turnTimeoutMinutes: defaultTurnTimeoutMinutes,
+    startupCheckTimeoutSeconds: defaultStartupCheckTimeoutSeconds,
     agents: {},
     sources: [],
     provenance: {},
@@ -180,6 +182,10 @@ export function loadConfig(
       if (layer.conversation?.turn_timeout_minutes !== undefined) {
         config.turnTimeoutMinutes = layer.conversation.turn_timeout_minutes;
         config.provenance['conversation.turn_timeout_minutes'] = path;
+      }
+      if (layer.conversation?.startup_check_timeout_seconds !== undefined) {
+        config.startupCheckTimeoutSeconds = layer.conversation.startup_check_timeout_seconds;
+        config.provenance['conversation.startup_check_timeout_seconds'] = path;
       }
       for (const [key, value] of Object.entries(layer.permissions || {})) {
         config.permissions[key as keyof typeof config.permissions] = value;

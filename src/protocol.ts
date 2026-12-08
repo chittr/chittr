@@ -10,6 +10,12 @@ export function turnTimeout(input: TurnInput): { ms: number; label: string } {
   const minutes = input.timeoutMinutes ?? defaultTurnTimeoutMinutes;
   return { ms: minutes * 60000, label: minutes === 1 ? '1 minute' : `${minutes} minutes` };
 }
+export const defaultStartupCheckTimeoutSeconds = 120;
+/** The wall-clock limit for a provider's startup safety check, read when the adapter starts. */
+export function startupCheckTimeout(config: RoomConfig): { ms: number; label: string } {
+  const seconds = config.startupCheckTimeoutSeconds ?? defaultStartupCheckTimeoutSeconds;
+  return { ms: seconds * 1000, label: seconds === 1 ? '1 second' : `${seconds} seconds` };
+}
 const choicesSchema = z
   .array(
     z
