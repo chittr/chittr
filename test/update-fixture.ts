@@ -117,10 +117,11 @@ if (args[0] === 'root') {
     { mode: 0o755 },
   );
   const env = { HOME: home, PATH: bin, UPDATE_CONTEXT: 'preserved', TMPDIR: dir };
-  const run = (args: string[] = [], launchEntry = entry) =>
+  const run = (args: string[] = [], launchEntry = entry, input?: string) =>
     spawnSync(process.execPath, [launchEntry, ...args], {
       cwd: workspace,
       env,
+      input,
       encoding: 'utf8',
       timeout: 10000,
       maxBuffer: 4 * 1024 * 1024,
@@ -145,6 +146,15 @@ if (args[0] === 'root') {
     });
     return { child, done, output: () => ({ stdout, stderr }) };
   };
+  /** Write a room lock as a running room does, in the default storage base. */
+  const lock = (id: string, contents: unknown) => {
+    const directory = join(home, '.agents/chittr/sessions', id);
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(
+      join(directory, 'room.lock'),
+      typeof contents === 'string' ? contents : JSON.stringify(contents),
+    );
+  };
   const calls = (): { executable: string; args: string[]; cwd: string; context: string }[] =>
     readFileSync(callsPath, 'utf8')
       .trim()
@@ -168,6 +178,7 @@ if (args[0] === 'root') {
     configure,
     run,
     start,
+    lock,
     calls,
   };
 }

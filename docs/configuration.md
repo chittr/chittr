@@ -117,7 +117,7 @@ After editing it, run `/reload` while all agents are idle. The next turn uses th
 
 ### Startup check time limit
 
-When an Antigravity participant connects, Chittr sends it one short safety-check prompt before it joins the room. The check has its own time limit, 120 seconds by default. Higher effort makes the model think longer before it answers: with `agy` 1.5.26, `gemini-4-carbon` at `effort: high` took 80 to 100 seconds, so give high and xhigh levels a few minutes. If a participant fails with "policy enforcement probe timed out", raise the limit, in whole seconds from 1 to 3600:
+When the [Antigravity startup check](#antigravity-startup-check) runs, Chittr sends the participant one short safety-check prompt before it joins the room. The check has its own time limit, 120 seconds by default. Higher effort makes the model think longer before it answers: with `agy` 1.5.26, `gemini-4-carbon` at `effort: high` took 80 to 100 seconds, so give high and xhigh levels a few minutes. If a participant fails with "policy enforcement probe timed out", raise the limit, in whole seconds from 1 to 3600:
 
 ```yaml
 conversation:
@@ -125,6 +125,36 @@ conversation:
 ```
 
 It takes precedence and merges like `turn_timeout_minutes`. The limit is read when a participant connects, so after `/reload`, run `/reconnect @name` for a participant that already failed the check. `chittr doctor` uses the same limit. `/config` shows the effective value as `startupCheckTimeoutSeconds`.
+
+## Antigravity startup check
+
+`agy` has its own file, command and other tools, and they ignore room permissions. Chittr blocks them with a policy hook, but `agy` doesn't report which tools a profile can use, so Chittr checks the block works. It asks the model to call one of those tools, then confirms that the hook refused the call and nothing ran. Codex and Claude report their tool settings directly, so they need no such check. The check is a model turn and takes as long as the model thinks: about 30 seconds on the default model, and 80 to 100 seconds for `gemini-4-carbon` at `effort: high`.
+
+`conversation.startup_check` sets how often the check runs:
+
+| Value            | When the check runs                                                                                                                                                                                                                                    |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `once` (default) | The first time an `agy` build connects with this version of Chittr. Later connections rely on that pass. The build is the `agy` executable's content and its reported version, so an `agy` update runs the check again. A failed check isn't recorded. |
+| `always`         | Every time an Antigravity participant connects.                                                                                                                                                                                                        |
+| `never`          | Never. Use it at your own risk, for example when a new `agy` fails the check and you accept that Gemini might use `agy`'s own tools. The room shows a notice naming the config file that set it.                                                       |
+
+```yaml
+conversation:
+  startup_check: always
+```
+
+With every value, Chittr still tests its policy hook, confirms that `agy` loaded Chittr's profile, and ends a turn in which `agy` reports one of its own tools. Passes are recorded in `~/.agents/chittr/startup-checks.json`. The model and effort aren't part of the record, because `agy` enforces the hook, not the model. `chittr doctor` always runs the check.
+
+A project's `.agents/chittr.yaml` can set `startup_check` too, and it takes precedence like the other `conversation` settings. To stop projects from changing it, set this in `~/.agents/chittr.yaml`:
+
+```yaml
+conversation:
+  prevent_project_startup_check: true
+```
+
+Chittr then ignores a project's `startup_check`, and the room says so. Only `~/.agents/chittr.yaml` can set `prevent_project_startup_check`; a project config that sets it fails to load.
+
+The setting is read when a participant connects. After `/reload`, it applies to participants that connect afterwards, for example after `/reconnect @name`. `/config` shows the effective values as `startupCheck` and `preventProjectStartupCheck`.
 
 ## Several providers in one room
 
