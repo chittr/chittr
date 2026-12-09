@@ -1,6 +1,16 @@
 import { spawn } from 'node:child_process';
-import { accessSync, constants, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import {
+  accessSync,
+  constants,
+  lstatSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import semver from 'semver';
 import { errorText, killTree, runProcess } from './process.js';
@@ -37,6 +47,53 @@ function findNpm(cwd: string, env: NodeJS.ProcessEnv): string {
   throw new Error(
     'npm was not found on PATH. Use the installation method that owns this Chittr copy.',
   );
+}
+
+/**
+ * Workspaces whose room holds a live lock in the default storage base. A room
+ * launched with --state-dir keeps its lock elsewhere and is not found.
+ */
+function runningRooms(base = join(homedir(), '.agents', 'chittr', 'sessions')): string[] {
+  let entries: string[];
+  try {
+    entries = readdirSync(base);
+  } catch {
+    return [];
+  }
+  const rooms: string[] = [];
+  for (const entry of entries)
+    try {
+      const lock: unknown = JSON.parse(readFileSync(join(base, entry, 'room.lock'), 'utf8'));
+      if (!object(lock) || !Number.isInteger(lock.pid) || (lock.pid as number) <= 0) continue;
+      process.kill(lock.pid as number, 0);
+      rooms.push(typeof lock.workspace === 'string' ? lock.workspace : join(base, entry));
+    } catch {
+      // No lock, an unreadable one, or its process has exited.
+    }
+  return rooms;
+}
+
+/** Ask on stdin. Only y or yes proceeds; end of input, Ctrl-C or a signal declines. */
+function confirm(question: string, signal: AbortSignal): Promise<boolean> {
+  return new Promise((resolve) => {
+    const prompt = createInterface({ input: process.stdin, output: process.stdout });
+    const decline = () => prompt.close();
+    signal.addEventListener('abort', decline, { once: true });
+    prompt.on('SIGINT', decline);
+    let answered = false;
+    prompt.once('close', () => {
+      signal.removeEventListener('abort', decline);
+      // Ctrl-C or end of input leaves the cursor on the prompt line.
+      if (!answered) process.stdout.write('\n');
+      resolve(false);
+    });
+    prompt.question(question, (answer) => {
+      answered = true;
+      signal.removeEventListener('abort', decline);
+      resolve(/^y(es)?$/i.test(answer.trim()));
+      prompt.close();
+    });
+  });
 }
 
 /** npm owns replacement. Inherited streams have no buffer cap or install deadline. */
@@ -78,7 +135,10 @@ export function installWithNpm(
   });
 }
 
-/** Standalone package maintenance: no configuration, storage or room dependencies. */
+/**
+ * Standalone package maintenance: no configuration or room dependencies. It reads
+ * only room locks, to warn before replacing files that running rooms still use.
+ */
 export async function updateInstallation(entrypoint: URL): Promise<void> {
   let phase: 'identity' | 'metadata' | 'install' = 'identity';
   const controller = new AbortController();
@@ -165,10 +225,21 @@ export async function updateInstallation(entrypoint: URL): Promise<void> {
         `Chittr ${target} requires Node ${nodeRange}; running Node ${process.versions.node}. Update Node before retrying.`,
       );
 
-    process.stdout.write(
-      `Updating Chittr ${running} to ${target} at ${destination}.\n` +
-        `Close all other Chittr rooms and make the complete backup before installation.\n${guide}#back-up-and-restore\n`,
-    );
+    process.stdout.write(`Updating Chittr ${running} to ${target} at ${destination}.\n`);
+    const rooms = runningRooms();
+    if (rooms.length) {
+      process.stdout.write(
+        `\nWarning: ${rooms.length === 1 ? '1 Chittr room is' : `${rooms.length} Chittr rooms are`} still running:\n` +
+          rooms.map((room) => `  ${room}\n`).join('') +
+          'The update replaces files that running rooms still use. They may fail or behave unexpectedly until you quit and relaunch them.\n',
+      );
+      const proceed = await confirm('Update anyway? [y/N] ', controller.signal);
+      if (controller.signal.aborted) throw new Error('Update cancelled.');
+      if (!proceed) {
+        process.stdout.write('Update cancelled. Nothing changed.\n');
+        return;
+      }
+    }
     phase = 'install';
     await installWithNpm(npm, ['install', '--global', `${packageName}@${target}`], context);
     // Every import above is loaded before npm can replace this package. Read disk anew.

@@ -10,6 +10,7 @@ import { discoverSkills } from './skills.js';
 import { resolveCommandAccess } from './command-access.js';
 import { readInstructionFile } from './instructions.js';
 import { defaultStartupCheckTimeoutSeconds, defaultTurnTimeoutMinutes } from './protocol.js';
+import { startupCheckModes } from './startup-checks.js';
 
 const displayName = z
   .string()
@@ -69,6 +70,8 @@ const schema = z
         follow_up_turns: z.number().int().min(1).max(1000).optional(),
         turn_timeout_minutes: z.number().int().min(1).max(1440).optional(),
         startup_check_timeout_seconds: z.number().int().min(1).max(3600).optional(),
+        startup_check: z.enum(startupCheckModes).optional(),
+        prevent_project_startup_check: z.boolean().optional(),
       })
       .strict()
       .optional(),
@@ -117,6 +120,7 @@ export function loadConfig(
     followUpTurns: 8,
     turnTimeoutMinutes: defaultTurnTimeoutMinutes,
     startupCheckTimeoutSeconds: defaultStartupCheckTimeoutSeconds,
+    startupCheck: 'once',
     agents: {},
     sources: [],
     provenance: {},
@@ -140,6 +144,10 @@ export function loadConfig(
       )
         throw new Error(
           `Trust can only be granted through trustedCommands.workspaces in ${paths[0]} or --trusted-commands. permissions.commands must remain a boolean.`,
+        );
+      if (path !== paths[0] && raw?.conversation?.prevent_project_startup_check !== undefined)
+        throw new Error(
+          `conversation.prevent_project_startup_check can only be set in ${paths[0]}. A project can't decide whether projects may change the startup check.`,
         );
       const layer = schema.parse(raw);
       if (layer.instructions !== undefined)
@@ -186,6 +194,19 @@ export function loadConfig(
       if (layer.conversation?.startup_check_timeout_seconds !== undefined) {
         config.startupCheckTimeoutSeconds = layer.conversation.startup_check_timeout_seconds;
         config.provenance['conversation.startup_check_timeout_seconds'] = path;
+      }
+      if (layer.conversation?.prevent_project_startup_check !== undefined) {
+        config.preventProjectStartupCheck = layer.conversation.prevent_project_startup_check;
+        config.provenance['conversation.prevent_project_startup_check'] = path;
+      }
+      // The user config is read first, so its prevent setting is known here.
+      if (layer.conversation?.startup_check !== undefined) {
+        if (path !== paths[0] && config.preventProjectStartupCheck)
+          config.startupCheckIgnored = path;
+        else {
+          config.startupCheck = layer.conversation.startup_check;
+          config.provenance['conversation.startup_check'] = path;
+        }
       }
       for (const [key, value] of Object.entries(layer.permissions || {})) {
         config.permissions[key as keyof typeof config.permissions] = value;

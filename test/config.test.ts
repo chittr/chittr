@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { parse } from 'yaml';
 import { loadConfig, writeStarter } from '../src/config.js';
 import { startupCheckTimeout } from '../src/protocol.js';
+import { startupCheckNotices } from '../src/startup-checks.js';
 const roots: string[] = [];
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'chittr-config-'));
@@ -451,6 +452,94 @@ it('takes the startup check limit from the project, then the user config, then a
       `version: 1\nconversation: {startup_check_timeout_seconds: ${invalid}}\n${roster}`,
     );
     expect(() => loadConfig(project, home)).toThrow('startup_check_timeout_seconds');
+  }
+});
+it('takes the startup check mode from the project, then the user config, then once', () => {
+  const { home, project } = fixture();
+  const userPath = join(home, '.agents/chittr.yaml');
+  const projectPath = join(project, '.agents/chittr.yaml');
+  const roster = 'agents: {gemini: {provider: antigravity}}\n';
+  writeFileSync(projectPath, `version: 1\n${roster}`);
+  const defaulted = loadConfig(project, home)!;
+  expect(defaulted.startupCheck).toBe('once');
+  expect(defaulted.preventProjectStartupCheck).toBeUndefined();
+  expect(startupCheckNotices(defaulted)).toEqual([]);
+  writeFileSync(userPath, 'version: 1\nconversation: {startup_check: always}\n');
+  expect(loadConfig(project, home)).toMatchObject({
+    startupCheck: 'always',
+    provenance: { 'conversation.startup_check': userPath },
+  });
+  writeFileSync(projectPath, `version: 1\nconversation: {startup_check: never}\n${roster}`);
+  const never = loadConfig(project, home)!;
+  expect(never).toMatchObject({
+    startupCheck: 'never',
+    provenance: { 'conversation.startup_check': realpathSync(projectPath) },
+  });
+  expect(never.startupCheckIgnored).toBeUndefined();
+  // The room names the file that switched the check off.
+  expect(startupCheckNotices(never)).toEqual([
+    `Antigravity's startup safety check is off (conversation.startup_check: never in ${realpathSync(projectPath)}). Chittr has not verified that agy blocks its own tools, which ignore room permissions.`,
+  ]);
+  // Without an enabled Antigravity participant the setting has no effect and no notice.
+  writeFileSync(
+    projectPath,
+    'version: 1\nconversation: {startup_check: never}\nagents: {codex: {provider: codex}}\n',
+  );
+  expect(startupCheckNotices(loadConfig(project, home)!)).toEqual([]);
+  for (const invalid of ['sometimes', 'true', '1']) {
+    writeFileSync(projectPath, `version: 1\nconversation: {startup_check: ${invalid}}\n${roster}`);
+    expect(() => loadConfig(project, home)).toThrow('startup_check');
+  }
+});
+it('lets only the user config prevent projects from changing the startup check', () => {
+  const { home, project } = fixture();
+  const userPath = join(home, '.agents/chittr.yaml');
+  const projectPath = join(project, '.agents/chittr.yaml');
+  const roster = 'agents: {gemini: {provider: antigravity}}\n';
+  writeFileSync(
+    userPath,
+    'version: 1\nconversation: {startup_check: always, prevent_project_startup_check: true}\n',
+  );
+  writeFileSync(projectPath, `version: 1\nconversation: {startup_check: never}\n${roster}`);
+  const prevented = loadConfig(project, home)!;
+  expect(prevented).toMatchObject({
+    startupCheck: 'always',
+    preventProjectStartupCheck: true,
+    startupCheckIgnored: realpathSync(projectPath),
+    provenance: {
+      'conversation.startup_check': userPath,
+      'conversation.prevent_project_startup_check': userPath,
+    },
+  });
+  expect(startupCheckNotices(prevented)).toEqual([
+    `Ignored conversation.startup_check in ${realpathSync(projectPath)}: prevent_project_startup_check is set in ${userPath}.`,
+  ]);
+  // The user config itself may still choose never, and the room says so.
+  writeFileSync(
+    userPath,
+    'version: 1\nconversation: {startup_check: never, prevent_project_startup_check: true}\n',
+  );
+  writeFileSync(projectPath, `version: 1\n${roster}`);
+  expect(startupCheckNotices(loadConfig(project, home)!)).toEqual([
+    `Antigravity's startup safety check is off (conversation.startup_check: never in ${userPath}). Chittr has not verified that agy blocks its own tools, which ignore room permissions.`,
+  ]);
+  // prevent_project_startup_check: false leaves projects free to choose.
+  writeFileSync(userPath, 'version: 1\nconversation: {prevent_project_startup_check: false}\n');
+  writeFileSync(projectPath, `version: 1\nconversation: {startup_check: never}\n${roster}`);
+  expect(loadConfig(project, home)).toMatchObject({
+    startupCheck: 'never',
+    preventProjectStartupCheck: false,
+  });
+  // A project can't set the prevent switch in either direction.
+  writeFileSync(userPath, 'version: 1\n');
+  for (const value of ['true', 'false']) {
+    writeFileSync(
+      projectPath,
+      `version: 1\nconversation: {prevent_project_startup_check: ${value}}\n${roster}`,
+    );
+    expect(() => loadConfig(project, home)).toThrow(
+      `conversation.prevent_project_startup_check can only be set in ${userPath}`,
+    );
   }
 });
 it('keeps configurations without a human name valid and defaults the label to You', () => {

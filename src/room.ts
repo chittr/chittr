@@ -40,6 +40,7 @@ import { attachmentLimits, validateAttachmentSet, type AttachmentAccess } from '
 import { createAdapter } from './adapters/index.js';
 import { errorText } from './process.js';
 import { commandMode, commandAccessSummary } from './command-access.js';
+import { startupCheckNotices } from './startup-checks.js';
 import type { ImagePathSupport } from './image-support.js';
 import { resolveMessageRecipients } from './recipient-resolution.js';
 export { parseAddress } from './recipient-resolution.js';
@@ -177,6 +178,7 @@ export class Room extends EventEmitter {
       );
     this.session.commandMode = commandMode(config);
     if (config.commandAccess?.source) this.notice(commandAccessSummary(config), false);
+    for (const text of startupCheckNotices(config)) this.notice(text, false);
     this.session.configSources = [...config.sources];
     this.interruptDisabledConsultations();
   }
@@ -1581,6 +1583,7 @@ export class Room extends EventEmitter {
     this.notice('Current config loaded. The room-wide permission policy is now in force.');
     if (config.commandAccess?.source || old.commandAccess?.source)
       this.notice(commandAccessSummary(config));
+    for (const text of startupCheckNotices(config)) this.notice(text);
     this.schedule();
   }
   close(): Promise<void> {
