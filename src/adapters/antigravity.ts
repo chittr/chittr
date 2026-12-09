@@ -474,6 +474,10 @@ ${JSON.stringify(toolSpecs(commandMode(this.config)))}
       await modelsChecked;
       await connecting;
       this.keepConversation = resumed;
+      // From here the live conversation moves past the chat's copy, so the copy
+      // goes until close() saves it again. After a crash, the next start then
+      // restores from the saved chat instead of resuming an older state.
+      if (resumed) this.dropSavedConversation(this.sessionId!);
       await this.probeEnforcement(observations, runtime.cwd);
       return { sessionId: this.sessionId!, restored: Boolean(previousSession) && !resumed };
     } catch (error) {
@@ -804,11 +808,17 @@ ${JSON.stringify(toolSpecs(commandMode(this.config)))}
       return false;
     }
   }
+  private dropSavedConversation(id: string): void {
+    const store = this.nativeStore!;
+    for (const name of AntigravityAdapter.conversationFiles(store, id))
+      rmSync(join(store, name), { force: true });
+  }
   /**
    * After the process has stopped, keep this conversation in the chat's folder
    * and drop the participant's older copies. Throwaway conversations, such as
-   * a checkpoint summarizer's, are not kept. A failure keeps the previous copy,
-   * and the next connection falls back to restoring from the saved chat.
+   * a checkpoint summarizer's, are not kept. A failed save leaves no copy of
+   * this conversation, so the next connection restores from the saved chat
+   * instead of resuming a partial copy.
    */
   private saveConversation(): void {
     const id = this.sessionId,
@@ -831,7 +841,11 @@ ${JSON.stringify(toolSpecs(commandMode(this.config)))}
         if (/\.db(-[\w]+)?$/.test(name) && !files.includes(name))
           rmSync(join(store, name), { force: true });
     } catch {
-      // The next connection restores context from the saved chat instead.
+      try {
+        this.dropSavedConversation(id);
+      } catch {
+        // Nothing more to remove; the copy is unusable either way.
+      }
     }
   }
 }

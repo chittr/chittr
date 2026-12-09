@@ -985,6 +985,8 @@ describe.runIf(process.platform === 'darwin')('Antigravity resume', () => {
     });
     expect(resumeArgs(1)).toEqual(['--conversation', 'agy-session']);
     expect(fixture.instances).toHaveLength(2);
+    // The live conversation moves past the copy, so a crash leaves none to resume.
+    expect(readdirSync(store)).toEqual([]);
     // A resumed conversation is still the participant's and is kept again.
     await next.close();
     expect(readdirSync(store)).toEqual(['agy-session.db']);
