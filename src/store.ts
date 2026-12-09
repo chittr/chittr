@@ -128,6 +128,8 @@ const savedSession = z.object({
 export interface Persistence {
   save(session: Session): void;
   attachmentAccess?(sessionId: string): AttachmentAccess;
+  /** The chat's folder for one participant's native provider records. */
+  nativeDirectory?(sessionId: string, agentId: string): string;
 }
 export interface SessionSummary {
   id: string;
@@ -420,6 +422,11 @@ export class SessionStore implements Persistence {
   }
   attachmentAccess(sessionId: string): AttachmentAccess {
     return this.attachments.access(sessionId);
+  }
+  nativeDirectory(sessionId: string, agentId: string): string {
+    if (!/^[\da-f-]{36}$/.test(sessionId) || !/^[a-z][a-z0-9_-]{0,31}$/.test(agentId))
+      throw new Error('Invalid native record location');
+    return join(this.directory, sessionId, 'native', agentId);
   }
   cleanupAttachments(now = Date.now()) {
     if (!this.lockToken) throw new Error('Session storage requires the workspace lock');

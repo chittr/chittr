@@ -36,7 +36,9 @@ or permits deletion. Check the settings and terms for your own account with
   `~/.agents/chittr/sessions/<workspace-id>/<session-id>/`. `--state-dir PATH`
   selects a different storage base. Records include messages, drafts, routing
   and tool-activity summaries, provider session references, checkpoints and
-  attachment files. Paths and errors can reveal details of your workspace.
+  attachment files. For each Antigravity participant, the chat's folder also
+  keeps a copy of Gemini's own conversation record, under `native/<agent>/`,
+  so the participant can resume it. Paths and errors can reveal details of your workspace.
 - The browser keeps its launch token, drafts and pending request identities in
   origin-scoped tab storage. The printed browser link grants access to that
   running room. Keep it private. Closing the tab does not stop the room.
@@ -44,7 +46,8 @@ or permits deletion. Check the settings and terms for your own account with
   `127.0.0.1`; it holds only that choice.
 - Codex and Claude can retain their own native session records outside Chittr's
   storage. Grok and Antigravity use a temporary native profile that Chittr
-  removes on normal close. A crash can leave temporary files behind. Provider credentials remain
+  removes on normal close; Antigravity's conversation record is first copied
+  into the chat's folder, as described above. A crash can leave temporary files behind. Provider credentials remain
   managed by the provider CLIs.
 
 Chittr does not encrypt its conversation files or backups. Its private file

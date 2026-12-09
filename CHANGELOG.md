@@ -2,6 +2,12 @@
 
 Notable changes to `@chittr/cli`. Versions follow [Semantic Versioning](https://semver.org); before 1.0, a minor version can change behavior.
 
+## [Unreleased]
+
+### Changed
+
+- Antigravity resumes its own Gemini conversation on `/reconnect`, `chittr resume` and recovery, instead of rebuilding its context from the room transcript with a summary turn and a catch-up turn. Chittr keeps a copy of the conversation in the chat's folder and starts `agy` with `--conversation`. If the copy is missing or `agy` can't load it, Chittr rebuilds context as before. Live, a reconnect took about 16 seconds with the startup safety check and kept the conversation; the rebuild took about 5 minutes on `gemini-4-carbon` at high effort. ([#33])
+
 ## [0.4.2] - 2026-12-08
 
 ### Fixed
@@ -81,3 +87,4 @@ First public preview.
 [#26]: https://github.com/chittr/chittr/pull/26
 [#29]: https://github.com/chittr/chittr/pull/29
 [#30]: https://github.com/chittr/chittr/pull/30
+[#33]: https://github.com/chittr/chittr/pull/33

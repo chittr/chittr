@@ -55,6 +55,7 @@ type Factory = (
   config: RoomConfig,
   environment: NodeJS.ProcessEnv,
   attachments?: AttachmentAccess,
+  nativeStore?: string,
 ) => AgentAdapter;
 /** A reused attachment operation ID whose input differs from the committed record. */
 export class AttachmentOperationConflictError extends Error {
@@ -333,6 +334,7 @@ export class Room extends EventEmitter {
         this.config,
         this.environment,
         this.persistence.attachmentAccess?.(this.session.id),
+        this.persistence.nativeDirectory?.(this.session.id, id),
       );
       this.adapters.set(id, adapter);
       const result = await adapter.start(state.sessionId);
@@ -1156,6 +1158,7 @@ export class Room extends EventEmitter {
       this.config,
       this.environment,
       this.persistence.attachmentAccess?.(this.session.id),
+      this.persistence.nativeDirectory?.(this.session.id, id),
     );
     operation.resources.add(adapter);
     if (!adapter.maintain) throw new Error(`@${id} does not support safe checkpoint replacement`);
