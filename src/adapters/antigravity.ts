@@ -34,6 +34,12 @@ import {
   turnTimeout,
 } from '../protocol.js';
 import { builtFile, toolSpecs } from '../tools.js';
+import {
+  cliBuild,
+  recordStartupCheckPass,
+  startupCheckMode,
+  startupCheckPassed,
+} from '../startup-checks.js';
 import { commandMode } from '../command-access.js';
 import { IsolatedRuntime, roomToolNames } from './isolated.js';
 import type { AttachmentAccess } from '../attachments.js';
@@ -195,6 +201,8 @@ export class AntigravityAdapter implements AgentAdapter {
   private probeSteps?: ProbeStep[];
   /** The one native tool the running probe expects to see attempted; undefined outside the probe. */
   private probeTool?: string;
+  /** Whether this start ran the live probe, relied on a recorded pass, or skipped it by config. */
+  private startupCheck?: 'ran' | 'cached' | 'off';
   imageSupport() {
     return unavailableImageSupport('antigravity', this.imageCliVersion);
   }
@@ -206,6 +214,7 @@ export class AntigravityAdapter implements AgentAdapter {
       : undefined;
     return {
       cliVersion: this.imageCliVersion,
+      startupCheck: this.startupCheck,
       hookObservations: [...this.hookObservations],
       probeScratchAdditions: this.probeScratchAdditions,
       probeStepsReported: this.probeSteps?.length,
@@ -251,10 +260,12 @@ export class AntigravityAdapter implements AgentAdapter {
       this.probeSteps = undefined;
       this.keepConversation = false;
       this.resumeFailure = undefined;
-      // The CLI identity is evidence only. Nothing below compares it: the init
-      // event lists the global registry, not the selected agent's effective
-      // tools, so profile enforcement is established on the live process by
-      // the hook self-check and the enforcement probe instead of by a version.
+      this.startupCheck = undefined;
+      // No version is trusted on its own: the init event lists the global
+      // registry, not the selected agent's effective tools, so profile
+      // enforcement is established by the hook self-check and the enforcement
+      // probe on a live process. `once` reuses a probe pass only for the same
+      // executable content and Chittr version, never for a version string.
       if (version.code || !version.stdout.trim())
         throw new Error('Antigravity CLI version could not be read from agy --version');
       const help = await runProcess('agy', ['--help'], { env: providerEnv() });
@@ -459,7 +470,21 @@ ${JSON.stringify(toolSpecs(commandMode(this.config)))}
       // goes until close() saves it again. After a crash, the next start then
       // restores from the saved chat instead of resuming an older state.
       if (resumed) this.dropSavedConversation(this.sessionId!);
-      await this.probeEnforcement(observations, runtime.cwd);
+      // The probe is a model turn. `once` relies on a pass recorded for this
+      // exact CLI build and Chittr version; `never` skips the probe and the
+      // room says so. Every check above still runs on every start.
+      const mode = startupCheckMode(this.config);
+      const build =
+        mode === 'once'
+          ? await cliBuild('agy', this.imageCliVersion, providerEnv().PATH)
+          : undefined;
+      if (mode === 'never') this.startupCheck = 'off';
+      else if (build && startupCheckPassed(build)) this.startupCheck = 'cached';
+      else {
+        await this.probeEnforcement(observations, runtime.cwd);
+        this.startupCheck = 'ran';
+        if (build) recordStartupCheckPass(build);
+      }
       return { sessionId: this.sessionId!, restored: Boolean(previousSession) && !resumed };
     } catch (error) {
       await this.close();
