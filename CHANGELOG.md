@@ -2,6 +2,12 @@
 
 Notable changes to `@chittr/cli`. Versions follow [Semantic Versioning](https://semver.org); before 1.0, a minor version can change behavior.
 
+## [Unreleased]
+
+### Changed
+
+- `chittr update` now checks for running Chittr rooms before installing. When it finds any, it lists their workspaces, warns that they may fail or behave unexpectedly until you quit and relaunch them, and asks `Update anyway? [y/N]`; only `y` or `yes` installs. With no room running it installs without asking, as before. It finds rooms in the default storage location only, not rooms launched with `--state-dir`. The backup reminder it printed just before installing is gone; the [upgrade guide](docs/installation.md#upgrade-and-roll-back) still asks for a backup first. ([#31])
+
 ## [0.4.2] - 2026-12-08
 
 ### Fixed
@@ -81,3 +87,4 @@ First public preview.
 [#26]: https://github.com/chittr/chittr/pull/26
 [#29]: https://github.com/chittr/chittr/pull/29
 [#30]: https://github.com/chittr/chittr/pull/30
+[#31]: https://github.com/chittr/chittr/pull/31
