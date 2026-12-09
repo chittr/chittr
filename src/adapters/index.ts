@@ -12,7 +12,8 @@ export function createAdapter(
   /** The chat's folder for this participant's native records, for providers that keep them there. */
   nativeStore?: string,
 ): AgentAdapter {
-  if (agent.provider === 'grok') return new GrokAdapter(agent, config, environment, attachments);
+  if (agent.provider === 'grok')
+    return new GrokAdapter(agent, config, environment, attachments, nativeStore);
   if (agent.provider === 'antigravity')
     return new AntigravityAdapter(agent, config, environment, attachments, nativeStore);
   return agent.provider === 'codex'

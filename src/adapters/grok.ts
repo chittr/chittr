@@ -1,7 +1,16 @@
 import type { CompactionResult, MaintenanceRequest, MaintenanceResult } from '../types.js';
 import { version as packageVersion } from '../version.js';
 import { maintenancePrompt, parseMaintenance, maintenanceOutputSchema } from '../protocol.js';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
 import { contextUsage } from '../context-usage.js';
 import { join, resolve } from 'node:path';
@@ -14,7 +23,13 @@ import type {
   TurnResult,
   AdapterEvent,
 } from '../types.js';
-import { JsonLinesProcess, providerEnv, providerEventBytes, runProcess } from '../process.js';
+import {
+  JsonLinesProcess,
+  errorText,
+  providerEnv,
+  providerEventBytes,
+  runProcess,
+} from '../process.js';
 import {
   instructions,
   processOutputSchema as outputSchema,
@@ -90,6 +105,14 @@ export function checkGrokTools(value: unknown): void {
     throw new Error('Grok exposed unexpected tools; this CLI cannot enforce room permissions');
 }
 
+const plainId = /^[\w-]{1,128}$/;
+// What a session copy holds: Grok's own files, without lock files, the
+// temporary files of an interrupted write, or links.
+function sessionEntry(path: string): boolean {
+  const entry = lstatSync(path);
+  return entry.isDirectory() || (entry.isFile() && !/\.(lock|tmp)$/.test(path));
+}
+
 export class GrokAdapter implements AgentAdapter {
   nativeCompaction = false;
   get nativeInitialImages() {
@@ -107,6 +130,14 @@ export class GrokAdapter implements AgentAdapter {
   private imageGate?: ImageSupportReport;
   private observedImageTuple?: GrokImageTuple;
   private observedEffort = 'unknown';
+  private sessionMethod: 'session/new' | 'session/resume' = 'session/new';
+  /** Whether close() keeps this session in the chat's folder for the next start. */
+  private keepSession = false;
+  /** Why the last start could not resume the chat's saved session. */
+  private resumeFailure?: string;
+  get resumeEvidence() {
+    return { resumeFailure: this.resumeFailure };
+  }
   initialImageTuple?: GrokImageTuple;
   /** Byte-free native session observation for opt-in product acceptance. */
   get imageEvidence() {
@@ -116,7 +147,9 @@ export class GrokAdapter implements AgentAdapter {
       requestedEffort: this.agent.effort ?? 'provider default',
       observedEffort: this.observedEffort,
       effortObservationSource:
-        this.observedEffort === 'unknown' ? 'unknown' : 'session/new configOptions currentValue',
+        this.observedEffort === 'unknown'
+          ? 'unknown'
+          : `${this.sessionMethod} configOptions currentValue`,
       commandMode: commandMode(this.config),
       commandModeSource: this.config.commandAccess?.source ?? 'permissions.commands',
       skillBundleCount:
@@ -135,12 +168,15 @@ export class GrokAdapter implements AgentAdapter {
     private config: RoomConfig,
     private environment = { ...process.env },
     private attachments?: AttachmentAccess,
+    private nativeStore?: string,
   ) {}
 
   async start(previousSession?: string): Promise<{ sessionId: string; restored: boolean }> {
     try {
       this.inventorySeen = false;
       this.policyError = undefined;
+      this.keepSession = false;
+      this.resumeFailure = undefined;
       this.observedImageTuple = undefined;
       this.observedEffort = 'unknown';
       // Each check below flips to true only after it passed on this process.
@@ -220,72 +256,111 @@ ${JSON.stringify(outputSchema)}
       for (const key of Object.keys(env))
         if (key.startsWith('GROK_') || key.startsWith('XAI_')) delete env[key];
       Object.assign(env, { HOME: runtime.home, GROK_HOME: grokHome, GROK_AUTH_PATH: authPath });
-      const proc = (this.proc = new JsonLinesProcess(
-        'grok',
-        [
-          'agent',
-          '--no-leader',
-          '--agent-profile',
-          profile,
-          ...(this.agent.model ? ['--model', this.agent.model] : []),
-          ...(this.agent.effort ? ['--reasoning-effort', this.agent.effort] : []),
-          'stdio',
-        ],
-        runtime.cwd,
-        env,
-      ));
       contract.isolatedRuntime =
         env.HOME === runtime.home &&
         env.GROK_HOME === grokHome &&
         resolve(runtime.home) !== resolve(homedir()) &&
         resolve(runtime.cwd) !== resolve(this.config.workspace);
-      proc.on('message', (message) => {
-        if (message.method === 'session/request_permission') {
-          const permission = grokPermission(message.params);
-          if (permission.outcome.outcome === 'cancelled')
-            this.deniedTool = message.params?.toolCall?._meta?.['x.ai/tool']?.name ?? 'unknown';
-          proc.send({ jsonrpc: '2.0', id: message.id, result: permission });
-        } else if (message.id !== undefined && message.method) {
-          proc.send({
-            jsonrpc: '2.0',
-            id: message.id,
-            error: { code: -32601, message: 'Use the room MCP tools' },
-          });
-        }
-        const inventory = message.params?.update?._meta?.tools;
-        if (inventory !== undefined) {
-          try {
-            checkGrokTools(inventory);
-            this.inventorySeen = true;
-          } catch (error) {
-            this.policyError = error as Error;
-            void proc.close();
+      const args = [
+        'agent',
+        '--no-leader',
+        '--agent-profile',
+        profile,
+        ...(this.agent.model ? ['--model', this.agent.model] : []),
+        ...(this.agent.effort ? ['--reasoning-effort', this.agent.effort] : []),
+        'stdio',
+      ];
+      // Start a signed-in ACP process. Its inventory and policy checks start over.
+      const launch = async () => {
+        this.inventorySeen = false;
+        this.policyError = undefined;
+        const proc = (this.proc = new JsonLinesProcess('grok', args, runtime.cwd, env));
+        proc.on('message', (message) => {
+          // A process given up after a failed resume no longer speaks for this start.
+          if (this.proc !== proc) return;
+          if (message.method === 'session/request_permission') {
+            const permission = grokPermission(message.params);
+            if (permission.outcome.outcome === 'cancelled')
+              this.deniedTool = message.params?.toolCall?._meta?.['x.ai/tool']?.name ?? 'unknown';
+            proc.send({ jsonrpc: '2.0', id: message.id, result: permission });
+          } else if (message.id !== undefined && message.method) {
+            proc.send({
+              jsonrpc: '2.0',
+              id: message.id,
+              error: { code: -32601, message: 'Use the room MCP tools' },
+            });
           }
-        }
-      });
-      await proc.rpc('initialize', {
-        protocolVersion: 1,
-        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-        clientInfo: { name: 'chittr', version: packageVersion },
-      });
-      contract.acpInitialized = true;
-      const auth = await proc.rpc('authenticate', {
-        methodId: 'cached_token',
-        _meta: { headless: true },
-      });
-      if (auth?._meta?.auth_mode !== 'Oidc')
-        throw new Error(
-          'Sign in to Grok Build using grok with your subscription. API-key billing is not supported.',
-        );
-      contract.subscriptionAuthenticated = true;
-      const session = await proc.rpc('session/new', {
+          const inventory = message.params?.update?._meta?.tools;
+          if (inventory !== undefined) {
+            try {
+              checkGrokTools(inventory);
+              this.inventorySeen = true;
+            } catch (error) {
+              this.policyError = error as Error;
+              void proc.close();
+            }
+          }
+        });
+        await proc.rpc('initialize', {
+          protocolVersion: 1,
+          clientCapabilities: {
+            fs: { readTextFile: false, writeTextFile: false },
+            terminal: false,
+          },
+          clientInfo: { name: 'chittr', version: packageVersion },
+        });
+        contract.acpInitialized = true;
+        const auth = await proc.rpc('authenticate', {
+          methodId: 'cached_token',
+          _meta: { headless: true },
+        });
+        if (auth?._meta?.auth_mode !== 'Oidc')
+          throw new Error(
+            'Sign in to Grok Build using grok with your subscription. API-key billing is not supported.',
+          );
+        contract.subscriptionAuthenticated = true;
+        return proc;
+      };
+      const sessionParameters = {
         cwd: runtime.cwd,
         mcpServers: [{ name: 'chittr', ...(await runtime.mcp()), env: [] }],
         _meta: { startupHints: { nonInteractive: true, skipGitStatus: true } },
-      });
+      };
+      let proc = await launch();
+      let session: any;
+      let resumed = false;
+      // Resume the participant's saved session when the chat has a copy.
+      // Anything that stops it falls back to a fresh session on a new process,
+      // which the room then restores from the saved chat as before.
+      if (previousSession && this.restoreSession(previousSession, grokHome, runtime.cwd))
+        try {
+          const loaded = await proc.rpc('session/resume', {
+            sessionId: previousSession,
+            ...sessionParameters,
+          });
+          // Checked again below; here a resumed session that fails it falls back.
+          if (!this.inventorySeen || this.policyError)
+            throw (
+              this.policyError ??
+              new Error("Grok did not report the resumed session's tool inventory")
+            );
+          session = { ...loaded, sessionId: previousSession };
+          resumed = true;
+        } catch (error) {
+          this.resumeFailure = errorText(error);
+          await proc.close();
+          proc = await launch();
+        }
+      if (!resumed) session = await proc.rpc('session/new', sessionParameters);
       if (typeof session.sessionId !== 'string')
         throw new Error('Grok did not return an ACP session ID');
       this.sessionId = session.sessionId;
+      this.sessionMethod = resumed ? 'session/resume' : 'session/new';
+      this.keepSession = resumed;
+      // From here the live session moves past the chat's copy, so the copy goes
+      // until close() saves it again. After a crash, the next start then
+      // restores from the saved chat instead of resuming an older state.
+      if (resumed) this.dropSavedSession(previousSession!);
       const nativeEffort = session.configOptions?.find(
         (option: any) => option.id === 'reasoning_effort' && option.type === 'select',
       )?.currentValue;
@@ -337,9 +412,9 @@ ${JSON.stringify(outputSchema)}
       // shape, a timeout or cancellation closes the uncertain native state and
       // requires explicit recovery.
       this.nativeCompaction = true;
-      // Isolated native state is disposable; the room supplies saved public
-      // context on reconnect and explicitly discloses this fresh session.
-      return { sessionId: session.sessionId, restored: Boolean(previousSession) };
+      // A resumed session keeps its own context. For a fresh one, the room
+      // supplies the saved public conversation and discloses the reset.
+      return { sessionId: session.sessionId, restored: Boolean(previousSession) && !resumed };
     } catch (error) {
       await this.close();
       throw this.policyError ?? error;
@@ -387,6 +462,8 @@ ${JSON.stringify(outputSchema)}
   }
 
   async maintain(request: MaintenanceRequest, signal: AbortSignal): Promise<MaintenanceResult> {
+    // A seeded session becomes the participant's; a summarizer's is thrown away.
+    if (request.kind === 'seed') this.keepSession = true;
     this.runtime!.tools.setMaintenance(true);
     const result = (await this.execute(
       { messages: [], context: [], participants: [] },
@@ -456,6 +533,7 @@ ${JSON.stringify(outputSchema)}
     event: (event: AdapterEvent) => void,
     signal: AbortSignal,
   ): Promise<TurnResult> {
+    this.keepSession = true;
     return this.execute(input, event, signal) as Promise<TurnResult>;
   }
   private async execute(
@@ -610,7 +688,71 @@ ${JSON.stringify(outputSchema)}
     delete this.imageGate;
     delete this.initialImageTuple;
     await this.interrupt();
+    this.saveSession();
     this.runtime?.close();
     this.runtime = undefined;
+  }
+  /** Copy the chat's saved session into the fresh Grok home; false when there is none. */
+  private restoreSession(id: string, grokHome: string, cwd: string): boolean {
+    if (!this.nativeStore || !plainId.test(id)) return false;
+    const saved = join(this.nativeStore, id);
+    try {
+      if (!lstatSync(saved, { throwIfNoEntry: false })?.isDirectory()) return false;
+      // Grok files each session under its working directory, which is new for
+      // every Chittr process.
+      cpSync(saved, join(grokHome, 'sessions', encodeURIComponent(realpathSync(cwd)), id), {
+        recursive: true,
+        filter: sessionEntry,
+      });
+      return true;
+    } catch (error) {
+      this.resumeFailure = errorText(error);
+      return false;
+    }
+  }
+  private dropSavedSession(id: string): void {
+    rmSync(join(this.nativeStore!, id), { recursive: true, force: true });
+  }
+  /**
+   * After the process has stopped, keep this session in the chat's folder and
+   * drop the participant's older copies. Throwaway sessions, such as a
+   * checkpoint summarizer's, are not kept. A failed save leaves no copy of
+   * this session, so the next connection restores from the saved chat instead
+   * of resuming a partial copy.
+   */
+  private saveSession(): void {
+    const id = this.sessionId,
+      store = this.nativeStore,
+      home = this.runtime?.home;
+    if (!store || !id || !home || !this.keepSession || !plainId.test(id)) return;
+    const sessions = join(home, '.grok', 'sessions');
+    let source: string | undefined;
+    try {
+      source = readdirSync(sessions, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => join(sessions, entry.name, id))
+        .find((path) => lstatSync(path, { throwIfNoEntry: false })?.isDirectory());
+    } catch {
+      // Grok saved nothing for this session.
+    }
+    if (!source) return;
+    const temporary = join(store, `${id}.${process.pid}.tmp`);
+    try {
+      mkdirSync(store, { recursive: true, mode: 0o700 });
+      rmSync(temporary, { recursive: true, force: true });
+      cpSync(source, temporary, { recursive: true, filter: sessionEntry });
+      this.dropSavedSession(id);
+      renameSync(temporary, join(store, id));
+      // Other sessions are no longer this participant's.
+      for (const name of readdirSync(store))
+        if (name !== id) rmSync(join(store, name), { recursive: true, force: true });
+    } catch {
+      try {
+        rmSync(temporary, { recursive: true, force: true });
+        this.dropSavedSession(id);
+      } catch {
+        // Nothing more to remove; the copy is unusable either way.
+      }
+    }
   }
 }
