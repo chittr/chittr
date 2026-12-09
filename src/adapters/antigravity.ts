@@ -346,6 +346,28 @@ ${JSON.stringify(toolSpecs(commandMode(this.config)))}
 `,
       );
       const env = antigravityEnv(runtime.home);
+      // The login and model check takes over a second, so it runs while the
+      // hook self-check and agy itself start. Its error explains a failed start
+      // best, so it is reported before any launch error, and no fresh launch
+      // follows it.
+      const modelsChecked = runProcess('agy', ['models'], { cwd: runtime.cwd, env }).then(
+        (models) => {
+          const availableModels = models.stdout
+            .split(/\r?\n/)
+            .filter((line) => /^[\w.-]+\t/.test(line))
+            .map((line) => line.split('\t')[0]!);
+          if (models.code || !availableModels.length)
+            throw new Error(
+              'Antigravity subscription login could not be verified. Run agy and sign in first.',
+            );
+          if (this.agent.model && !antigravityModelAvailable(this.agent.model, availableModels))
+            throw new Error(
+              `Antigravity model ${this.agent.model} is unavailable. Run agy models for model IDs.`,
+            );
+        },
+      );
+      // Awaited below; a failure that arrives first is not left unhandled.
+      modelsChecked.catch(() => {});
       const hook = await runProcess(
         process.execPath,
         [builtFile('antigravity-hook.js'), observations],
@@ -377,19 +399,6 @@ ${JSON.stringify(toolSpecs(commandMode(this.config)))}
           'Antigravity room policy hook did not record its decision. Reinstall the same @chittr/cli package. In a source checkout, run npm run build.',
         );
       writeFileSync(observations, '', { mode: 0o600 });
-      const models = await runProcess('agy', ['models'], { cwd: runtime.cwd, env });
-      const availableModels = models.stdout
-        .split(/\r?\n/)
-        .filter((line) => /^[\w.-]+\t/.test(line))
-        .map((line) => line.split('\t')[0]!);
-      if (models.code || !availableModels.length)
-        throw new Error(
-          'Antigravity subscription login could not be verified. Run agy and sign in first.',
-        );
-      if (this.agent.model && !antigravityModelAvailable(this.agent.model, availableModels))
-        throw new Error(
-          `Antigravity model ${this.agent.model} is unavailable. Run agy models for model IDs.`,
-        );
       const args = [
         '--input-format',
         'stream-json',
@@ -456,15 +465,25 @@ ${JSON.stringify(toolSpecs(commandMode(this.config)))}
       // Anything that stops it falls back to a fresh conversation, which the
       // room then restores from the saved chat as before.
       let resumed = false;
-      if (previousSession && this.restoreConversation(previousSession, nativeHome))
-        try {
-          this.sessionId = await launch(previousSession);
-          resumed = true;
-        } catch (error) {
-          this.resumeFailure = errorText(error);
-          await this.proc?.close();
+      const connecting = (async () => {
+        if (previousSession && this.restoreConversation(previousSession, nativeHome)) {
+          try {
+            this.sessionId = await launch(previousSession);
+            resumed = true;
+            return;
+          } catch (error) {
+            this.resumeFailure = errorText(error);
+            await this.proc?.close();
+          }
+          // A failed login or model check ends the start here instead of
+          // launching a fresh process after the failed resume.
+          await modelsChecked;
         }
-      if (!resumed) this.sessionId = await launch();
+        this.sessionId = await launch();
+      })();
+      connecting.catch(() => {});
+      await modelsChecked;
+      await connecting;
       this.keepConversation = resumed;
       // From here the live conversation moves past the chat's copy, so the copy
       // goes until close() saves it again. After a crash, the next start then
