@@ -89,6 +89,8 @@ const fixture = vi.hoisted(() => ({
   probeArgs: null as unknown,
   /** The scripted CLI cannot load a saved conversation even when its database is present. */
   resumeRefused: false,
+  /** What `agy models` lists; empty means the login could not be verified. */
+  models: 'gemini-test\tGemini Test',
 }));
 const answer = {
   outcomes: [
@@ -349,7 +351,7 @@ vi.mock('../src/process.js', async (importOriginal) => {
         args[0] === '--version'
           ? fixture.version
           : args[0] === 'models'
-            ? 'gemini-test\tGemini Test'
+            ? fixture.models
             : args[0]?.endsWith('antigravity-hook.js')
               ? (() => {
                   // The scripted hook self-check records its decision as the
@@ -449,6 +451,7 @@ beforeEach(() => {
     hookTaskAttempt: false,
     probeArgs: null,
     resumeRefused: false,
+    models: 'gemini-test\tGemini Test',
   });
   delete config.startupCheckTimeoutSeconds;
   vi.spyOn(ToolService.prototype, 'check').mockResolvedValue();
@@ -939,6 +942,23 @@ it.runIf(process.platform === 'darwin')(
     );
   },
 );
+it.runIf(process.platform === 'darwin').each([
+  ['a login agy cannot verify', '', {}, 'Antigravity subscription login could not be verified'],
+  [
+    'a model agy does not list',
+    'gemini-test\tGemini Test',
+    { model: 'gemini-missing' },
+    'Antigravity model gemini-missing is unavailable',
+  ],
+])(
+  'refuses Antigravity startup with %s, closing the process that started alongside the check',
+  async (_, models, settings, message) => {
+    fixture.models = models;
+    await expect(adapter('antigravity', settings).start()).rejects.toThrow(message);
+    expect(fixture.instances.every((instance) => instance.closed)).toBe(true);
+    expect(probeEnvelopes()).toEqual([]);
+  },
+);
 describe.runIf(process.platform === 'darwin')('Antigravity resume', () => {
   // The chat's folder for this participant's saved agy conversation.
   let store: string;
@@ -1002,6 +1022,17 @@ describe.runIf(process.platform === 'darwin')('Antigravity resume', () => {
     expect(fixture.instances[0].closed).toBe(true);
     expect(resumeArgs(1)).toEqual([]);
     expect(value.resumeEvidence.resumeFailure).toBe('conversation "agy-session" not found');
+  });
+
+  it('reports a failed login check before the failed resume, and launches nothing fresh', async () => {
+    writeFileSync(join(store, 'agy-session.db'), 'saved');
+    fixture.resumeRefused = true;
+    fixture.models = '';
+    await expect(gemini().start('agy-session')).rejects.toThrow(
+      'Antigravity subscription login could not be verified',
+    );
+    expect(fixture.instances).toHaveLength(1);
+    expect(fixture.instances[0].closed).toBe(true);
   });
 
   it("replaces the participant's older copies and stale side files when it saves", async () => {
