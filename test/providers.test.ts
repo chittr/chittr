@@ -868,6 +868,33 @@ it.runIf(process.platform === 'darwin')(
     await expect(turn).rejects.toThrow('attempted an unexpected native tool: write_to_file');
   },
 );
+it.runIf(process.platform === 'darwin')(
+  'leaves Antigravity turns to Chittr limits and fails one the CLI ended at its own time limit',
+  async () => {
+    const value = adapter('antigravity') as AntigravityAdapter;
+    await value.start();
+    const proc = fixture.instances[0];
+    expect(proc.args[proc.args.indexOf('--print-timeout') + 1]).toBe('0');
+    fixture.stall = true;
+    const turn = value.run(input, () => {}, new AbortController().signal);
+    await Promise.resolve();
+    // agy reports its timeout as SUCCESS with the previous turn's structured
+    // output, here the startup probe's maintenance acknowledgement.
+    proc.emit('message', {
+      event: 'result',
+      result: {
+        conversation_id: 'agy-session',
+        status: 'SUCCESS',
+        response: '',
+        finished_reason: 'print_timeout',
+        structured_output: { maintenance: { operationId: 'probe', text: 'policy probe' } },
+      },
+    });
+    await expect(turn).rejects.toThrow(
+      'Antigravity stopped the turn at its own time limit before it finished; explicitly retry pending messages',
+    );
+  },
+);
 it('rewrites only ECMA \\u escapes in schema patterns into RE2-compatible \\x escapes', () => {
   expect(
     re2Patterns({

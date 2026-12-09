@@ -370,8 +370,10 @@ ${JSON.stringify(toolSpecs(commandMode(this.config)))}
           'chittr',
           '--json-schema',
           JSON.stringify(re2Patterns(outputSchema)),
+          // No CLI time limit: conversation.turn_timeout_minutes and the
+          // maintenance and startup limits bound every turn from Chittr.
           '--print-timeout',
-          '10m',
+          '0',
           ...(this.agent.model ? ['--model', this.agent.model] : []),
           ...(this.agent.effort ? ['--effort', this.agent.effort] : []),
         ],
@@ -653,6 +655,14 @@ ${JSON.stringify(toolSpecs(commandMode(this.config)))}
             result.status === 'SUCCESS' &&
             Array.isArray(result.denied_actions) &&
             result.denied_actions.length > 0;
+          // agy ends a turn at its own print timeout as SUCCESS, carrying the
+          // previous turn's structured output; that output is not this turn's.
+          if (result.finished_reason === 'print_timeout')
+            return fail(
+              new Error(
+                'Antigravity stopped the turn at its own time limit before it finished; explicitly retry pending messages',
+              ),
+            );
           finish(
             result.status !== 'SUCCESS' || (result.denied_actions?.length && !deniedProbe)
               ? new Error(
