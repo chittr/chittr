@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -89,8 +90,11 @@ const fixture = vi.hoisted(() => ({
   hookTaskAttempt: false,
   /** The native list_resources arguments the scripted profile makes; null = the probe call. */
   probeArgs: null as unknown,
-  /** The scripted CLI cannot load a saved conversation even when its database is present. */
+  /** The scripted CLI cannot load a saved conversation even when its files are present. */
   resumeRefused: false,
+  /** The resumed Grok session reports tools outside the room policy. */
+  grokResumeBadTools: false,
+  sessionResume: undefined as any,
   /** What `agy models` lists; empty means the login could not be verified. */
   models: 'gemini-test\tGemini Test',
 }));
@@ -162,19 +166,37 @@ vi.mock('../src/process.js', async (importOriginal) => {
       if (method === 'initialize' && fixture.grokInitializeError)
         throw new Error('ACP initialize failed');
       if (method === 'authenticate') return { _meta: { auth_mode: fixture.auth } };
-      if (method === 'session/new') {
-        fixture.sessionNew = params;
+      if (method === 'session/new' || method === 'session/resume') {
+        // Like Grok, keep each session's files under its working directory, and
+        // resume a session only when its files are there.
+        const sessions = join(
+          this.env.GROK_HOME!,
+          'sessions',
+          encodeURIComponent(realpathSync(this.cwd)),
+        );
+        if (method === 'session/new') {
+          fixture.sessionNew = params;
+          mkdirSync(join(sessions, 'grok-session'), { recursive: true });
+          writeFileSync(join(sessions, 'grok-session', 'chat_history.jsonl'), 'conversation');
+          writeFileSync(join(sessions, 'grok-session', 'chat_history.jsonl.lock'), '');
+        } else {
+          fixture.sessionResume = params;
+          if (
+            fixture.resumeRefused ||
+            !existsSync(join(sessions, params.sessionId, 'chat_history.jsonl'))
+          )
+            throw new Error('Path not found.');
+        }
+        const bad = fixture.badTools || (method === 'session/resume' && fixture.grokResumeBadTools);
         if (!fixture.grokNoInventory)
           this.emit('message', {
             method: 'session/update',
             params: {
-              update: {
-                _meta: { tools: fixture.badTools ? ['shell'] : ['search_tool', 'use_tool'] },
-              },
+              update: { _meta: { tools: bad ? ['shell'] : ['search_tool', 'use_tool'] } },
             },
           });
         return {
-          sessionId: 'grok-session',
+          ...(method === 'session/new' ? { sessionId: 'grok-session' } : {}),
           configOptions: fixture.grokConfigOptions,
           models: {
             currentModelId: fixture.grokModel,
@@ -453,6 +475,8 @@ beforeEach(() => {
     hookTaskAttempt: false,
     probeArgs: null,
     resumeRefused: false,
+    grokResumeBadTools: false,
+    sessionResume: undefined,
     models: 'gemini-test\tGemini Test',
   });
   delete config.startupCheckTimeoutSeconds;
@@ -1049,6 +1073,107 @@ describe.runIf(process.platform === 'darwin')('Antigravity resume', () => {
     await value.run(input, () => {}, new AbortController().signal);
     await value.close();
     expect(readdirSync(store).sort()).toEqual(['agy-session.db', 'notes.txt']);
+  });
+});
+describe('Grok resume', () => {
+  // The chat's folder for this participant's saved Grok session.
+  let store: string;
+  beforeEach(() => {
+    store = mkdtempSync(join(tmpdir(), 'chittr-native-'));
+  });
+  afterEach(() => rmSync(store, { recursive: true, force: true }));
+  const grok = () => adapter('grok', {}, undefined, store) as GrokAdapter;
+  const saveCopy = () => {
+    mkdirSync(join(store, 'grok-session'));
+    writeFileSync(join(store, 'grok-session', 'chat_history.jsonl'), 'saved');
+  };
+
+  it('keeps a session that had a room turn and resumes it on the next start', async () => {
+    const first = grok();
+    expect(await first.start()).toEqual({ sessionId: 'grok-session', restored: false });
+    await first.run(input, () => {}, new AbortController().signal);
+    await first.close();
+    // Grok's lock files are not part of the copy.
+    expect(readdirSync(store)).toEqual(['grok-session']);
+    expect(readdirSync(join(store, 'grok-session'))).toEqual(['chat_history.jsonl']);
+    fixture.sessionNew = undefined;
+    const next = grok();
+    expect(await next.start('grok-session')).toEqual({
+      sessionId: 'grok-session',
+      restored: false,
+    });
+    expect(fixture.sessionResume).toMatchObject({ sessionId: 'grok-session' });
+    expect(fixture.sessionResume.cwd).toBe(fixture.instances[1].cwd);
+    expect(fixture.sessionResume.mcpServers.map((server: any) => server.name)).toEqual(['chittr']);
+    expect(fixture.sessionNew).toBeUndefined();
+    expect(fixture.instances).toHaveLength(2);
+    // The live session moves past the copy, so a crash leaves none to resume.
+    expect(readdirSync(store)).toEqual([]);
+    // A resumed session is still the participant's and is kept again.
+    await next.close();
+    expect(readdirSync(store)).toEqual(['grok-session']);
+    expect(readFileSync(join(store, 'grok-session', 'chat_history.jsonl'), 'utf8')).toBe(
+      'conversation',
+    );
+  });
+
+  it('keeps nothing for a session without a room turn', async () => {
+    const value = grok();
+    await value.start();
+    await value.close();
+    expect(readdirSync(store)).toEqual([]);
+  });
+
+  it.each([
+    ['the chat has no saved copy', 'grok-session'],
+    ['the saved reference is not a plain session ID', '../grok-session'],
+  ])('starts fresh for the room to restore when %s', async (_, previous) => {
+    mkdirSync(join(store, '..', 'grok-session'));
+    writeFileSync(join(store, '..', 'grok-session', 'chat_history.jsonl'), 'outside the store');
+    try {
+      expect(await grok().start(previous)).toEqual({ sessionId: 'grok-session', restored: true });
+      expect(fixture.instances).toHaveLength(1);
+      expect(fixture.sessionResume).toBeUndefined();
+    } finally {
+      rmSync(join(store, '..', 'grok-session'), { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['Grok cannot resume the saved copy', 'resumeRefused', 'Path not found.'],
+    [
+      'the resumed session reports tools outside the room policy',
+      'grokResumeBadTools',
+      'Grok exposed unexpected tools; this CLI cannot enforce room permissions',
+    ],
+  ] as const)(
+    'falls back to a fresh session on a new process when %s',
+    async (_, setting, reason) => {
+      saveCopy();
+      fixture[setting] = true;
+      const value = grok();
+      expect(await value.start('grok-session')).toEqual({
+        sessionId: 'grok-session',
+        restored: true,
+      });
+      expect(fixture.instances).toHaveLength(2);
+      expect(fixture.instances[0].closed).toBe(true);
+      expect(fixture.sessionNew).toBeDefined();
+      expect(value.resumeEvidence.resumeFailure).toBe(reason);
+      // The fresh process passed its own inventory check.
+      expect(value.imageEvidence.nativeInventoryVerified).toBe(true);
+    },
+  );
+
+  it("replaces the participant's older copies when it saves", async () => {
+    mkdirSync(join(store, 'old-session'));
+    writeFileSync(join(store, 'old-session', 'chat_history.jsonl'), 'stale');
+    writeFileSync(join(store, 'notes.txt'), 'stale');
+    const value = grok();
+    await value.start();
+    await value.run(input, () => {}, new AbortController().signal);
+    await value.close();
+    expect(readdirSync(store)).toEqual(['grok-session']);
   });
 });
 describe.runIf(process.platform === 'darwin')('Antigravity startup check modes', () => {

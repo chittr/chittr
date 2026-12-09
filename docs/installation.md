@@ -221,8 +221,9 @@ A model without image capability can fail at delivery. An eligible runtime is
 not a claim that every CLI/model/effort combination has been visually tested.
 
 Native provider sessions are separate from Chittr's saved conversation. On
-restart, Grok restores public history in a fresh session. Codex can also restore
-public history when native resume is unavailable. Rebuilding context can consume
+restart, Grok and Antigravity restore public history in a fresh session when
+they can't resume their own. Codex can also restore public history when native
+resume is unavailable. Rebuilding context can consume
 subscription turns. Saved Chittr attachments remain local even when provider-side
 image continuity is unavailable.
 

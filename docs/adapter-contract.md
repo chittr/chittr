@@ -26,11 +26,10 @@ additional image eligibility rule.
 Codex and Claude attempt native resume. A successful resume returns
 `restored: false`. A missing-session error matching the adapter's fallback
 pattern causes a fresh session and `restored: true`; other errors reject.
-Antigravity resumes from a copy of its conversation that it keeps in the
-folder `Persistence.nativeDirectory` gives it. Without a usable copy, or when
-`agy` refuses it, it starts a fresh session and returns `restored: true`. Grok
-does not resume: supplying a previous session id returns `restored: true`,
-omitting it returns `false`. At connect, `Room` starts recovery
+Grok and Antigravity resume from a copy of their native session that they keep
+in the folder `Persistence.nativeDirectory` gives them. Without a usable copy,
+or when the provider refuses it, they start a fresh session and return
+`restored: true`. At connect, `Room` starts recovery
 replacement only when `restored`, a previous session id, and existing public
 messages are all present. A retained session needs no recovery seed.
 
