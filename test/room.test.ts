@@ -629,6 +629,38 @@ it('gives each turn the configured time limit and applies a reloaded limit to th
   expect(codex.inputs[1]!.timeoutMinutes).toBe(25);
   await room.close();
 });
+it('posts the startup check notices at launch and after reload when Antigravity is in the room', async () => {
+  const config: RoomConfig = {
+    workspace: '/workspace',
+    permissions: { edits: false, commands: false, network: false },
+    followUpTurns: 8,
+    sources: [],
+    provenance: { 'conversation.startup_check': '/project/.agents/chittr.yaml' },
+    startupCheck: 'never',
+    agents: {
+      gemini: {
+        id: 'gemini',
+        provider: 'antigravity',
+        enabled: true,
+        instructions: '',
+        fingerprint: 'gemini',
+      },
+    },
+  };
+  const room = new Room(config, { save: () => {} }, undefined, () => new Fake());
+  const off =
+    "Antigravity's startup safety check is off (conversation.startup_check: never in /project/.agents/chittr.yaml). Chittr has not verified that agy blocks its own tools, which ignore room permissions.";
+  try {
+    expect(room.session.notices.map((n) => n.text)).toContain(off);
+    await room.start();
+    await room.reload({ ...config, startupCheck: 'once' });
+    expect(room.session.notices.filter((n) => n.text === off)).toHaveLength(1);
+    await room.reload({ ...config });
+    expect(room.session.notices.filter((n) => n.text === off)).toHaveLength(2);
+  } finally {
+    await room.close();
+  }
+});
 it('uses agent keys for two Codex participants in routing, labels and turn context', async () => {
   const { room, adapters, config } = setup();
   config.agents = Object.fromEntries(

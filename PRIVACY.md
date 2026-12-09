@@ -42,6 +42,9 @@ or permits deletion. Check the settings and terms for your own account with
   running room. Keep it private. Closing the tab does not stop the room.
   A light or dark theme choice is kept in a `chittr-theme` cookie for
   `127.0.0.1`; it holds only that choice.
+- Passed Antigravity startup checks are recorded in
+  `~/.agents/chittr/startup-checks.json`: the `agy` version, a hash of its
+  executable, the Chittr version and the time. It holds no conversation content.
 - Codex and Claude can retain their own native session records outside Chittr's
   storage. Grok and Antigravity use a temporary native profile that Chittr
   removes on normal close. A crash can leave temporary files behind. Provider credentials remain

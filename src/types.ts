@@ -37,6 +37,8 @@ export interface AgentConfig {
   fingerprint: string;
   skills?: SkillCatalog;
 }
+/** How often a provider's startup safety check runs. */
+export type StartupCheckMode = 'once' | 'always' | 'never';
 export interface RoomConfig {
   workspace: string;
   /** Selected room-wide YAML instructions; no conversation-specific content. */
@@ -48,6 +50,12 @@ export interface RoomConfig {
   followUpTurns: number;
   turnTimeoutMinutes?: number;
   startupCheckTimeoutSeconds?: number;
+  /** How often Antigravity's startup safety check runs; unset checks every launch. */
+  startupCheck?: StartupCheckMode;
+  /** Set in user config: project configs cannot change startupCheck. */
+  preventProjectStartupCheck?: boolean;
+  /** The project config whose startup_check was ignored because of preventProjectStartupCheck. */
+  startupCheckIgnored?: string;
   agents: Record<string, AgentConfig>;
   sources: string[];
   provenance: Record<string, string>;

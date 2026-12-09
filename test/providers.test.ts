@@ -1,7 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { startupCheckFile } from '../src/startup-checks.js';
+import { version as chittrVersion } from '../src/version.js';
 import { ToolService } from '../src/tools.js';
 import { createAdapter } from '../src/adapters/index.js';
 import { IsolatedRuntime } from '../src/adapters/isolated.js';
@@ -407,6 +418,7 @@ beforeEach(() => {
     probeArgs: null,
   });
   delete config.startupCheckTimeoutSeconds;
+  delete config.startupCheck;
   vi.spyOn(ToolService.prototype, 'check').mockResolvedValue();
 });
 afterEach(async () => {
@@ -569,6 +581,7 @@ it.runIf(process.platform === 'darwin').each(['1.1.27', '1.2.5', '1.5.26', '2.0.
     ]);
     expect(value.enforcementEvidence).toEqual({
       cliVersion: version,
+      startupCheck: 'ran',
       hookObservations: [
         { tool: 'list_resources', decision: 'deny', probeCall: true },
         { tool: 'finish', decision: 'allow', probeCall: false },
@@ -895,6 +908,93 @@ it.runIf(process.platform === 'darwin')(
     );
   },
 );
+describe.runIf(process.platform === 'darwin')('Antigravity startup check modes', () => {
+  // A fake agy on PATH gives the build its content; HOME holds the pass records.
+  let dir: string, bin: string, home: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'chittr-startup-check-'));
+    bin = join(dir, 'bin');
+    home = join(dir, 'home');
+    mkdirSync(bin);
+    mkdirSync(home);
+    writeFileSync(join(bin, 'agy'), 'agy build 1', { mode: 0o755 });
+    vi.stubEnv('PATH', `${bin}:${process.env.PATH}`);
+    vi.stubEnv('HOME', home);
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  const probes = () =>
+    probeEnvelopes().filter((envelope) => envelope?.type === 'chittr-maintenance').length;
+  const passes = () =>
+    existsSync(startupCheckFile(home))
+      ? JSON.parse(readFileSync(startupCheckFile(home), 'utf8')).antigravity
+      : [];
+  const started = async () => {
+    const value = adapter('antigravity') as AntigravityAdapter;
+    await value.start();
+    return value.enforcementEvidence.startupCheck;
+  };
+
+  it('once checks a new build live, then relies on its recorded pass', async () => {
+    config.startupCheck = 'once';
+    expect(await started()).toBe('ran');
+    expect(probes()).toBe(1);
+    expect(passes()).toEqual([
+      {
+        cliVersion: '1.5.26',
+        cliSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+        chittrVersion,
+        passedAt: expect.any(String),
+      },
+    ]);
+    const cached = adapter('antigravity') as AntigravityAdapter;
+    await cached.start();
+    expect(cached.enforcementEvidence.startupCheck).toBe('cached');
+    expect(probes()).toBe(1);
+    // A room turn on the cached start is an ordinary turn.
+    expect((await cached.run(input, () => {}, new AbortController().signal)).outcomes).toEqual(
+      answer.outcomes,
+    );
+    // New executable content, or a new reported version, is a new build.
+    writeFileSync(join(bin, 'agy'), 'agy build 2');
+    expect(await started()).toBe('ran');
+    fixture.version = '1.5.27';
+    expect(await started()).toBe('ran');
+    expect(probes()).toBe(3);
+    expect(passes()).toHaveLength(3);
+  });
+
+  it('once records nothing when the check fails, so the next start checks again', async () => {
+    config.startupCheck = 'once';
+    fixture.probeFail = true;
+    await expect(adapter('antigravity').start()).rejects.toThrow('scripted probe failure');
+    expect(passes()).toEqual([]);
+    fixture.probeFail = false;
+    expect(await started()).toBe('ran');
+    expect(probes()).toBe(2);
+  });
+
+  it('always checks live on every start, and is the default without a mode', async () => {
+    config.startupCheck = 'once';
+    expect(await started()).toBe('ran');
+    config.startupCheck = 'always';
+    expect(await started()).toBe('ran');
+    delete config.startupCheck;
+    expect(await started()).toBe('ran');
+    expect(probes()).toBe(3);
+    expect(passes()).toHaveLength(1);
+  });
+
+  it('never skips only the live check: the hook self-check still refuses', async () => {
+    config.startupCheck = 'never';
+    expect(await started()).toBe('off');
+    expect(probes()).toBe(0);
+    expect(passes()).toEqual([]);
+    fixture.brokenHook = true;
+    await expect(adapter('antigravity').start()).rejects.toThrow(
+      'room policy hook is missing or invalid',
+    );
+  });
+});
 it('rewrites only ECMA \\u escapes in schema patterns into RE2-compatible \\x escapes', () => {
   expect(
     re2Patterns({

@@ -171,7 +171,12 @@ async function doctor(
     Object.values(effective.agents)
       .filter((a) => a.enabled && supportedProviders.includes(a.provider))
       .map(async (agent) => {
-        const adapter = createAdapter(agent, effective, launchEnvironment);
+        // Doctor always runs Antigravity's live safety check, whatever the room setting.
+        const adapter = createAdapter(
+          agent,
+          { ...effective, startupCheck: 'always' },
+          launchEnvironment,
+        );
         try {
           await adapter.start();
           return {
