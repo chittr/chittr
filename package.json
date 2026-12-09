@@ -1,6 +1,6 @@
 {
   "name": "@chittr/cli",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "description": "A local terminal and browser conversation with subscription-backed CLI agents",
   "type": "module",
   "engines": {

@@ -2,7 +2,7 @@
 
 Notable changes to `@chittr/cli`. Versions follow [Semantic Versioning](https://semver.org); before 1.0, a minor version can change behavior.
 
-## [Unreleased]
+## [0.5.0] - 2026-12-09
 
 ### Added
 
@@ -11,7 +11,7 @@ Notable changes to `@chittr/cli`. Versions follow [Semantic Versioning](https://
 ### Changed
 
 - `chittr update` now checks for running Chittr rooms before installing. When it finds any, it lists their workspaces, warns that they may fail or behave unexpectedly until you quit and relaunch them, and asks `Update anyway? [y/N]`; only `y` or `yes` installs. With no room running it installs without asking, as before. It finds rooms in the default storage location only, not rooms launched with `--state-dir`. The backup reminder it printed just before installing is gone; the [upgrade guide](docs/installation.md#upgrade-and-roll-back) still asks for a backup first. ([#31])
-- Antigravity resumes its own Gemini conversation on `/reconnect`, `chittr resume` and recovery, instead of rebuilding its context from the room transcript with a summary turn and a catch-up turn. Chittr keeps a copy of the conversation in the chat's folder and starts `agy` with `--conversation`. If the copy is missing or `agy` can't load it, Chittr rebuilds context as before. Live, a reconnect took about 16 seconds with the startup safety check and kept the conversation; the rebuild took about 5 minutes on `gemini-4-carbon` at high effort. ([#33])
+- Antigravity resumes its own Gemini conversation on `/reconnect`, `chittr resume` and recovery, instead of rebuilding its context from the room transcript with a summary turn and a catch-up turn. Chittr keeps a copy of the conversation in the chat's folder and starts `agy` with `--conversation`. If the copy is missing or `agy` can't load it, Chittr rebuilds context as before. Live, a reconnect kept the conversation and took 2.9 seconds once the startup safety check had passed, or about 16 seconds when the check ran; the rebuild took about 5 minutes on `gemini-4-carbon` at high effort. ([#33])
 - Grok resumes its own session the same way, with ACP `session/resume`. Live, `/reconnect` took 1.4 seconds instead of 25.7 seconds, which included a summary turn and a catch-up turn. ([#35])
 - Antigravity connects about 2 seconds sooner. Chittr checks the `agy` login and model while `agy` starts, instead of before it, and still reports a failed check first. ([#34])
 
@@ -76,6 +76,7 @@ Notable changes to `@chittr/cli`. Versions follow [Semantic Versioning](https://
 
 First public preview.
 
+[0.5.0]: https://github.com/chittr/chittr/compare/v0.4.2...v0.5.0
 [0.4.2]: https://github.com/chittr/chittr/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/chittr/chittr/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/chittr/chittr/compare/v0.3.0...v0.4.0
