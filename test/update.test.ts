@@ -8,6 +8,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { installWithNpm } from '../src/update.js';
 import { updateFixture } from './update-fixture.js';
@@ -41,11 +42,8 @@ it('pins latest with one executable/cwd/environment/global context, supporting s
   const result = f.run([], join(f.bin, 'chittr'));
   expect(result.status).toBe(0);
   expect(result.stdout).toContain(`Updating Chittr 1.0.0 to 1.1.0 at ${f.root}`);
-  expect(result.stdout).toContain('Close all other Chittr rooms');
-  expect(result.stdout).toContain('complete backup');
-  expect(result.stdout).toContain(
-    'https://github.com/chittr/chittr/blob/main/docs/installation.md#back-up-and-restore',
-  );
+  // No room is running, so nothing asks before installing.
+  expect(result.stdout).not.toContain('Update anyway?');
   expect(result.stdout).toContain('Updated Chittr to 1.1.0. Launch Chittr again');
   expect(JSON.parse(readFileSync(f.manifest, 'utf8')).version).toBe('1.1.0');
   expect(f.calls().map((call) => call.args)).toEqual([
@@ -79,9 +77,53 @@ it.each([
   expect(result.stdout).toContain(output);
   if (!output.startsWith('Updated')) {
     noInstall(f);
-    expect(result.stdout).not.toContain('Close all other');
     expect(result.stdout).not.toContain('Updating Chittr');
   }
+});
+
+const runningWarning =
+  'The update replaces files that running rooms still use. They may fail or behave unexpectedly until you quit and relaunch them.';
+it.each([
+  ['n', 'n\n'],
+  ['an empty answer', '\n'],
+  ['end of input', undefined],
+])('lists running rooms, warns and cancels on %s', (_, input) => {
+  const f = fixture();
+  // The test process is alive, so its lock is a running room.
+  f.lock('a', { pid: process.pid, token: 't', workspace: '/work/tactix' });
+  f.lock('b', { pid: process.pid, token: 't', workspace: '/work/site' });
+  const result = f.run([], f.entry, input);
+  expect(result.status).toBe(0);
+  expect(result.stdout).toContain('Warning: 2 Chittr rooms are still running:\n');
+  expect(result.stdout).toContain('  /work/tactix\n');
+  expect(result.stdout).toContain('  /work/site\n');
+  expect(result.stdout).toContain(runningWarning);
+  expect(result.stdout).toContain('Update anyway? [y/N] ');
+  expect(result.stdout).toContain('Update cancelled. Nothing changed.');
+  expect(result.stdout).not.toContain('Updated Chittr');
+  noInstall(f);
+  expect(JSON.parse(readFileSync(f.manifest, 'utf8')).version).toBe('1.0.0');
+});
+it.each(['y', 'YES'])('updates with rooms running after %s', (answer) => {
+  const f = fixture();
+  f.lock('a', { pid: process.pid, token: 't', workspace: '/work/tactix' });
+  const result = f.run([], f.entry, `${answer}\n`);
+  expect(result.status).toBe(0);
+  expect(result.stdout).toContain('Warning: 1 Chittr room is still running:\n  /work/tactix\n');
+  expect(result.stdout).toContain('Updated Chittr to 1.1.0. Launch Chittr again');
+  expect(f.calls().at(-1)?.args).toEqual(['install', '--global', '@chittr/cli@1.1.0']);
+});
+it('ignores locks without a live room and asks nothing', () => {
+  const f = fixture();
+  const exited = spawnSync(process.execPath, ['-e', '']).pid!;
+  f.lock('exited', { pid: exited, token: 't', workspace: '/work/closed' });
+  f.lock('malformed', '{broken');
+  f.lock('no-pid', { token: 't', workspace: '/work/odd' });
+  f.lock('group', { pid: 0, token: 't', workspace: '/work/group' });
+  const result = f.run();
+  expect(result.status).toBe(0);
+  expect(result.stdout).not.toContain('still running');
+  expect(result.stdout).toContain('Updated Chittr to 1.1.0');
 });
 
 it.each([

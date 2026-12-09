@@ -138,8 +138,12 @@ chittr update
 
 The command verifies that npm on PATH owns this installation, resolves `latest`,
 checks the target's Node requirement and installs that exact version as your user.
-It prints the versions, destination and backup reminder before installation, with
-no extra confirmation. Closing other rooms and making the complete backup are your
+It prints the versions and destination before installation. If any Chittr rooms
+are still running, it lists their workspaces, warns that they may fail or behave
+unexpectedly until you quit and relaunch them, and asks `Update anyway? [y/N]`.
+Only `y` or `yes` installs; any other answer, Ctrl-C or the end of input cancels
+with nothing changed. It finds rooms in the default storage location only, not
+rooms launched with `--state-dir`. Making the complete backup is your
 responsibility. Equal or newer installed versions stay unchanged. On success,
 launch Chittr again. It does not update provider CLIs or read or write Chittr
 configuration or conversations.

@@ -8,6 +8,10 @@ Notable changes to `@chittr/cli`. Versions follow [Semantic Versioning](https://
 
 - `conversation.startup_check` sets how often Antigravity's startup safety check runs. `once`, the default, runs it the first time an `agy` build connects with this version of Chittr and then relies on the recorded pass, so Gemini connects in seconds until `agy` or Chittr changes. `always` runs it on every connection, as before. `never` skips it at your own risk, with a room notice naming the config file. A project config can set it, and `conversation.prevent_project_startup_check: true` in `~/.agents/chittr.yaml` stops projects from changing it. `chittr doctor` always runs the check, and `/config` shows both settings. ([#32])
 
+### Changed
+
+- `chittr update` now checks for running Chittr rooms before installing. When it finds any, it lists their workspaces, warns that they may fail or behave unexpectedly until you quit and relaunch them, and asks `Update anyway? [y/N]`; only `y` or `yes` installs. With no room running it installs without asking, as before. It finds rooms in the default storage location only, not rooms launched with `--state-dir`. The backup reminder it printed just before installing is gone; the [upgrade guide](docs/installation.md#upgrade-and-roll-back) still asks for a backup first. ([#31])
+
 ## [0.4.2] - 2026-12-08
 
 ### Fixed
@@ -87,4 +91,6 @@ First public preview.
 [#26]: https://github.com/chittr/chittr/pull/26
 [#29]: https://github.com/chittr/chittr/pull/29
 [#30]: https://github.com/chittr/chittr/pull/30
+[#31]: https://github.com/chittr/chittr/pull/31
 [#32]: https://github.com/chittr/chittr/pull/32
+
