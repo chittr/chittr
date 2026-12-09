@@ -173,6 +173,8 @@ Claude resumes its native session. When Codex cannot resume because its native s
 
 Grok keeps its native process for consecutive turns. On reconnect or application restart, it starts fresh and discloses restoration from the saved public conversation. It runs in a temporary native profile, which [privacy and permissions](../PRIVACY.md#what-stays-on-your-mac) describes. Grok uses its existing native auth-file location. Your normal Grok settings, hooks and plugins are not loaded into this profile. Put custom guidance in Chittr's YAML [instruction sources](configuration.md#custom-instructions).
 
+Antigravity also keeps its native process for consecutive turns. On reconnect or application restart, it resumes its own Gemini conversation from a copy Chittr keeps in the chat's folder, so no catch-up is needed. If that copy is missing, for example after a crash, or `agy` can't load it, Antigravity starts fresh and restores from the saved public conversation like Grok.
+
 ## Context compaction
 
 Use `/compact` for all enabled, connected agents or `/compact @agent` for one.

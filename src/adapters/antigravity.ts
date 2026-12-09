@@ -1,7 +1,16 @@
 import { unavailableImageSupport } from '../image-support.js';
 import type { MaintenanceRequest, MaintenanceResult } from '../types.js';
 import { maintenancePrompt, parseMaintenance } from '../protocol.js';
-import { mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -223,12 +232,22 @@ export class AntigravityAdapter implements AgentAdapter {
   private proc?: JsonLinesProcess;
   private runtime?: IsolatedRuntime;
   private sessionId?: string;
+  /** Whether this conversation carries room context worth resuming: a room turn, a seed or a resume. */
+  private keepConversation = false;
+  /** Why the last start could not resume its saved conversation, for evidence. */
+  private resumeFailure?: string;
   constructor(
     private agent: AgentConfig,
     private config: RoomConfig,
     private environment = { ...process.env },
     private attachments?: AttachmentAccess,
+    /** The chat's folder for this participant's saved agy conversation; none disables resume. */
+    private nativeStore?: string,
   ) {}
+  /** How the last start began its conversation. */
+  get resumeEvidence() {
+    return { resumeFailure: this.resumeFailure };
+  }
 
   async start(previousSession?: string): Promise<{ sessionId: string; restored: boolean }> {
     try {
@@ -239,6 +258,8 @@ export class AntigravityAdapter implements AgentAdapter {
       this.hookObservations = [];
       this.probeScratchAdditions = undefined;
       this.probeSteps = undefined;
+      this.keepConversation = false;
+      this.resumeFailure = undefined;
       this.startupCheck = undefined;
       // No version is trusted on its own: the init event lists the global
       // registry, not the selected agent's effective tools, so profile
@@ -369,57 +390,86 @@ ${JSON.stringify(toolSpecs(commandMode(this.config)))}
         throw new Error(
           `Antigravity model ${this.agent.model} is unavailable. Run agy models for model IDs.`,
         );
-      const proc = (this.proc = new JsonLinesProcess(
-        'agy',
-        [
-          '--input-format',
-          'stream-json',
-          '--output-format',
-          'stream-json',
-          '--disable-slash-commands',
-          '--agent',
-          'chittr',
-          '--json-schema',
-          JSON.stringify(re2Patterns(outputSchema)),
-          // No CLI time limit: conversation.turn_timeout_minutes and the
-          // maintenance and startup limits bound every turn from Chittr.
-          '--print-timeout',
-          '0',
-          ...(this.agent.model ? ['--model', this.agent.model] : []),
-          ...(this.agent.effort ? ['--effort', this.agent.effort] : []),
-        ],
-        runtime.cwd,
-        env,
-      ));
-      this.sessionId = await new Promise<string>((resolve, reject) => {
-        const cleanup = () => {
-          clearTimeout(timer);
-          proc.off('message', listener);
-          proc.off('disconnect', fail);
-        };
-        const fail = (error: Error) => {
-          cleanup();
-          reject(error);
-        };
-        const listener = (message: any) => {
-          if (message.event !== 'init') return;
-          if (
-            message.init?.agent !== 'chittr' ||
-            message.init?.permission_mode !== 'request-review' ||
-            !message.init?.tools?.includes('call_mcp_tool') ||
-            typeof message.conversation_id !== 'string'
-          )
-            return fail(new Error('Antigravity did not initialize the required room profile'));
-          cleanup();
-          resolve(message.conversation_id);
-        };
-        const timer = setTimeout(
-          () => fail(new Error('Antigravity initialization timed out. Run agy and sign in first.')),
-          30000,
-        );
-        proc.on('message', listener);
-        proc.on('disconnect', fail);
-      });
+      const args = [
+        '--input-format',
+        'stream-json',
+        '--output-format',
+        'stream-json',
+        '--disable-slash-commands',
+        '--agent',
+        'chittr',
+        '--json-schema',
+        JSON.stringify(re2Patterns(outputSchema)),
+        // No CLI time limit: conversation.turn_timeout_minutes and the
+        // maintenance and startup limits bound every turn from Chittr.
+        '--print-timeout',
+        '0',
+        ...(this.agent.model ? ['--model', this.agent.model] : []),
+        ...(this.agent.effort ? ['--effort', this.agent.effort] : []),
+      ];
+      const launch = (resume?: string) => {
+        const proc = (this.proc = new JsonLinesProcess(
+          'agy',
+          [...args, ...(resume ? ['--conversation', resume] : [])],
+          runtime.cwd,
+          env,
+        ));
+        return new Promise<string>((resolve, reject) => {
+          const cleanup = () => {
+            clearTimeout(timer);
+            proc.off('message', listener);
+            proc.off('disconnect', fail);
+          };
+          const fail = (error: Error) => {
+            cleanup();
+            reject(error);
+          };
+          const listener = (message: any) => {
+            // agy answers a conversation it cannot load with an error result.
+            if (resume && message.event === 'result')
+              return fail(
+                new Error(message.result?.error || 'agy could not load the saved conversation'),
+              );
+            if (message.event !== 'init') return;
+            if (
+              message.init?.agent !== 'chittr' ||
+              message.init?.permission_mode !== 'request-review' ||
+              !message.init?.tools?.includes('call_mcp_tool') ||
+              typeof message.conversation_id !== 'string'
+            )
+              return fail(new Error('Antigravity did not initialize the required room profile'));
+            if (resume && message.conversation_id !== resume)
+              return fail(new Error('agy started a new conversation instead of the saved one'));
+            cleanup();
+            resolve(message.conversation_id);
+          };
+          const timer = setTimeout(
+            () =>
+              fail(new Error('Antigravity initialization timed out. Run agy and sign in first.')),
+            30000,
+          );
+          proc.on('message', listener);
+          proc.on('disconnect', fail);
+        });
+      };
+      // Resume the participant's saved conversation when the chat has a copy.
+      // Anything that stops it falls back to a fresh conversation, which the
+      // room then restores from the saved chat as before.
+      let resumed = false;
+      if (previousSession && this.restoreConversation(previousSession, nativeHome))
+        try {
+          this.sessionId = await launch(previousSession);
+          resumed = true;
+        } catch (error) {
+          this.resumeFailure = errorText(error);
+          await this.proc?.close();
+        }
+      if (!resumed) this.sessionId = await launch();
+      this.keepConversation = resumed;
+      // From here the live conversation moves past the chat's copy, so the copy
+      // goes until close() saves it again. After a crash, the next start then
+      // restores from the saved chat instead of resuming an older state.
+      if (resumed) this.dropSavedConversation(this.sessionId!);
       // The probe is a model turn. `once` relies on a pass recorded for this
       // exact CLI build and Chittr version; `never` skips the probe and the
       // room says so. Every check above still runs on every start.
@@ -435,7 +485,7 @@ ${JSON.stringify(toolSpecs(commandMode(this.config)))}
         this.startupCheck = 'ran';
         if (build) recordStartupCheckPass(build);
       }
-      return { sessionId: this.sessionId, restored: Boolean(previousSession) };
+      return { sessionId: this.sessionId!, restored: Boolean(previousSession) && !resumed };
     } catch (error) {
       await this.close();
       throw error;
@@ -555,6 +605,8 @@ ${JSON.stringify(toolSpecs(commandMode(this.config)))}
     )) as MaintenanceResult;
     signal.throwIfAborted();
     this.runtime!.tools.setMaintenance(false);
+    // A seeded conversation becomes the participant's, so it is worth resuming.
+    if (request.kind === 'seed') this.keepConversation = true;
     return result;
   }
   async run(
@@ -562,6 +614,7 @@ ${JSON.stringify(toolSpecs(commandMode(this.config)))}
     event: (event: AdapterEvent) => void,
     signal: AbortSignal,
   ): Promise<TurnResult> {
+    this.keepConversation = true;
     return this.execute(input, event, signal) as Promise<TurnResult>;
   }
   private async execute(
@@ -732,7 +785,73 @@ ${JSON.stringify(toolSpecs(commandMode(this.config)))}
   }
   async close(): Promise<void> {
     await this.interrupt();
+    this.saveConversation();
     this.runtime?.close();
     this.runtime = undefined;
+  }
+  /** The saved copy of one conversation: its database and any SQLite side files. */
+  private static conversationFiles(directory: string, id: string): string[] {
+    try {
+      return readdirSync(directory).filter(
+        (name) => name === `${id}.db` || name.startsWith(`${id}.db-`),
+      );
+    } catch {
+      return [];
+    }
+  }
+  /** Copy the chat's saved conversation into the fresh native home; false when there is none. */
+  private restoreConversation(id: string, nativeHome: string): boolean {
+    if (!this.nativeStore || !/^[\w-]{1,128}$/.test(id)) return false;
+    const files = AntigravityAdapter.conversationFiles(this.nativeStore, id);
+    if (!files.includes(`${id}.db`)) return false;
+    try {
+      const target = join(nativeHome, 'conversations');
+      mkdirSync(target, { recursive: true });
+      for (const name of files) copyFileSync(join(this.nativeStore, name), join(target, name));
+      return true;
+    } catch (error) {
+      this.resumeFailure = errorText(error);
+      return false;
+    }
+  }
+  private dropSavedConversation(id: string): void {
+    const store = this.nativeStore!;
+    for (const name of AntigravityAdapter.conversationFiles(store, id))
+      rmSync(join(store, name), { force: true });
+  }
+  /**
+   * After the process has stopped, keep this conversation in the chat's folder
+   * and drop the participant's older copies. Throwaway conversations, such as
+   * a checkpoint summarizer's, are not kept. A failed save leaves no copy of
+   * this conversation, so the next connection restores from the saved chat
+   * instead of resuming a partial copy.
+   */
+  private saveConversation(): void {
+    const id = this.sessionId,
+      store = this.nativeStore,
+      home = this.runtime?.home;
+    if (!store || !id || !home || !this.keepConversation || !/^[\w-]{1,128}$/.test(id)) return;
+    const source = join(home, '.gemini/antigravity-cli/conversations');
+    const files = AntigravityAdapter.conversationFiles(source, id);
+    if (!files.includes(`${id}.db`)) return;
+    try {
+      mkdirSync(store, { recursive: true, mode: 0o700 });
+      for (const name of files) {
+        const temporary = join(store, `${name}.${process.pid}.tmp`);
+        copyFileSync(join(source, name), temporary);
+        renameSync(temporary, join(store, name));
+      }
+      // Stale side files would be replayed into the new database, and other
+      // conversations are no longer this participant's.
+      for (const name of readdirSync(store))
+        if (/\.db(-[\w]+)?$/.test(name) && !files.includes(name))
+          rmSync(join(store, name), { force: true });
+    } catch {
+      try {
+        this.dropSavedConversation(id);
+      } catch {
+        // Nothing more to remove; the copy is unusable either way.
+      }
+    }
   }
 }

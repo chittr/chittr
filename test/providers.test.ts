@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -88,6 +89,8 @@ const fixture = vi.hoisted(() => ({
   hookTaskAttempt: false,
   /** The native list_resources arguments the scripted profile makes; null = the probe call. */
   probeArgs: null as unknown,
+  /** The scripted CLI cannot load a saved conversation even when its database is present. */
+  resumeRefused: false,
 }));
 const answer = {
   outcomes: [
@@ -115,14 +118,43 @@ vi.mock('../src/process.js', async (importOriginal) => {
     ) {
       super();
       fixture.instances.push(this);
-      if (command === 'agy')
+      if (command === 'agy') {
+        // Like agy, keep each conversation as one database in the native home,
+        // and load a requested one only when its database is there.
+        const conversations = join(env.HOME!, '.gemini/antigravity-cli/conversations');
+        const resume = args.includes('--conversation')
+          ? args[args.indexOf('--conversation') + 1]!
+          : undefined;
+        const loadable =
+          resume && !fixture.resumeRefused && existsSync(join(conversations, `${resume}.db`));
+        if (!resume) {
+          mkdirSync(conversations, { recursive: true });
+          writeFileSync(join(conversations, 'agy-session.db'), 'conversation');
+        }
         queueMicrotask(() =>
-          this.emit('message', {
-            event: 'init',
-            conversation_id: 'agy-session',
-            init: { agent: 'chittr', permission_mode: 'request-review', tools: ['call_mcp_tool'] },
-          }),
+          this.emit(
+            'message',
+            resume && !loadable
+              ? {
+                  event: 'result',
+                  result: {
+                    conversation_id: resume,
+                    status: 'ERROR',
+                    error: `conversation "${resume}" not found`,
+                  },
+                }
+              : {
+                  event: 'init',
+                  conversation_id: resume ?? 'agy-session',
+                  init: {
+                    agent: 'chittr',
+                    permission_mode: 'request-review',
+                    tools: ['call_mcp_tool'],
+                  },
+                },
+          ),
         );
+      }
     }
     async rpc(method: string, params?: any) {
       if (method === 'initialize' && fixture.grokInitializeError)
@@ -369,6 +401,7 @@ function adapter(
   provider: Provider,
   settings: Partial<AgentConfig> = {},
   attachments?: AttachmentAccess,
+  nativeStore?: string,
 ) {
   const result = createAdapter(
     {
@@ -382,6 +415,7 @@ function adapter(
     config,
     undefined,
     attachments,
+    nativeStore,
   );
   adapters.push(result);
   return result;
@@ -416,6 +450,7 @@ beforeEach(() => {
     stepReport: null,
     hookTaskAttempt: false,
     probeArgs: null,
+    resumeRefused: false,
   });
   delete config.startupCheckTimeoutSeconds;
   delete config.startupCheck;
@@ -908,6 +943,83 @@ it.runIf(process.platform === 'darwin')(
     );
   },
 );
+describe.runIf(process.platform === 'darwin')('Antigravity resume', () => {
+  // The chat's folder for this participant's saved agy conversation.
+  let store: string;
+  beforeEach(() => {
+    store = mkdtempSync(join(tmpdir(), 'chittr-native-'));
+  });
+  afterEach(() => rmSync(store, { recursive: true, force: true }));
+  const gemini = () => adapter('antigravity', {}, undefined, store) as AntigravityAdapter;
+  const resumeArgs = (index: number) => {
+    const args = fixture.instances[index].args as string[];
+    return args.includes('--conversation') ? args.slice(args.indexOf('--conversation')) : [];
+  };
+
+  it('keeps a conversation that had a room turn and resumes it on the next start', async () => {
+    const first = gemini();
+    expect(await first.start()).toEqual({ sessionId: 'agy-session', restored: false });
+    await first.run(input, () => {}, new AbortController().signal);
+    await first.close();
+    expect(readdirSync(store)).toEqual(['agy-session.db']);
+    const next = gemini();
+    expect(await next.start('agy-session')).toEqual({
+      sessionId: 'agy-session',
+      restored: false,
+    });
+    expect(resumeArgs(1)).toEqual(['--conversation', 'agy-session']);
+    expect(fixture.instances).toHaveLength(2);
+    // The live conversation moves past the copy, so a crash leaves none to resume.
+    expect(readdirSync(store)).toEqual([]);
+    // A resumed conversation is still the participant's and is kept again.
+    await next.close();
+    expect(readdirSync(store)).toEqual(['agy-session.db']);
+    expect(readFileSync(join(store, 'agy-session.db'), 'utf8')).toBe('conversation');
+  });
+
+  it('keeps nothing for a conversation without a room turn', async () => {
+    const value = gemini();
+    await value.start();
+    await value.close();
+    expect(readdirSync(store)).toEqual([]);
+  });
+
+  it.each([
+    ['the chat has no saved copy', 'agy-session'],
+    ['the saved reference is not a plain conversation ID', '../agy-session'],
+  ])('starts fresh for the room to restore when %s', async (_, previous) => {
+    writeFileSync(join(store, '..', 'agy-session.db'), 'outside the store');
+    try {
+      expect(await gemini().start(previous)).toEqual({ sessionId: 'agy-session', restored: true });
+      expect(fixture.instances).toHaveLength(1);
+      expect(resumeArgs(0)).toEqual([]);
+    } finally {
+      rmSync(join(store, '..', 'agy-session.db'), { force: true });
+    }
+  });
+
+  it('falls back to a fresh conversation when agy cannot load the saved copy', async () => {
+    writeFileSync(join(store, 'agy-session.db'), 'saved');
+    fixture.resumeRefused = true;
+    const value = gemini();
+    expect(await value.start('agy-session')).toEqual({ sessionId: 'agy-session', restored: true });
+    expect(fixture.instances).toHaveLength(2);
+    expect(resumeArgs(0)).toEqual(['--conversation', 'agy-session']);
+    expect(fixture.instances[0].closed).toBe(true);
+    expect(resumeArgs(1)).toEqual([]);
+    expect(value.resumeEvidence.resumeFailure).toBe('conversation "agy-session" not found');
+  });
+
+  it("replaces the participant's older copies and stale side files when it saves", async () => {
+    for (const name of ['old.db', 'old.db-wal', 'agy-session.db-wal', 'notes.txt'])
+      writeFileSync(join(store, name), 'stale');
+    const value = gemini();
+    await value.start();
+    await value.run(input, () => {}, new AbortController().signal);
+    await value.close();
+    expect(readdirSync(store).sort()).toEqual(['agy-session.db', 'notes.txt']);
+  });
+});
 describe.runIf(process.platform === 'darwin')('Antigravity startup check modes', () => {
   // A fake agy on PATH gives the build its content; HOME holds the pass records.
   let dir: string, bin: string, home: string;

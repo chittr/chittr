@@ -629,6 +629,31 @@ it('gives each turn the configured time limit and applies a reloaded limit to th
   expect(codex.inputs[1]!.timeoutMinutes).toBe(25);
   await room.close();
 });
+it("gives each participant's adapter its folder in the chat for native records", async () => {
+  const { config } = setup();
+  const stores: Record<string, string | undefined> = {};
+  const room = new Room(
+    config,
+    {
+      save: () => {},
+      nativeDirectory: (sessionId, agentId) => `/chats/${sessionId}/native/${agentId}`,
+    },
+    undefined,
+    (agent, _config, _environment, _attachments, nativeStore) => {
+      stores[agent.id] = nativeStore;
+      return new Fake();
+    },
+  );
+  try {
+    await room.start();
+    expect(stores).toEqual({
+      codex: `/chats/${room.session.id}/native/codex`,
+      claude: `/chats/${room.session.id}/native/claude`,
+    });
+  } finally {
+    await room.close();
+  }
+});
 it('posts the startup check notices at launch and after reload when Antigravity is in the room', async () => {
   const config: RoomConfig = {
     workspace: '/workspace',
